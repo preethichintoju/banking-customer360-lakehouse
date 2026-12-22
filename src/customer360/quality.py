@@ -117,7 +117,7 @@ def assert_passed(results: list[CheckResult]) -> None:
 
 
 def results_to_df(spark: SparkSession, results: list[CheckResult], run_date: date) -> DataFrame:
-    checked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    checked_at = datetime.now(timezone.utc)
     rows = [{**asdict(r), "run_date": run_date, "checked_at": checked_at} for r in results]
     schema = (
         "check string, table string, passed boolean, observed string, expected string,"

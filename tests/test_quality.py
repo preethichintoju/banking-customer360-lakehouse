@@ -1,6 +1,8 @@
+import time
 from datetime import date
 
 import pytest
+from pyspark.sql import functions as F
 
 from customer360.quality import (
     ERROR,
@@ -121,3 +123,13 @@ def test_results_to_df(spark):
     assert rows["b"]["severity"] == "warn" and rows["b"]["passed"] is False
     assert rows["a"]["run_date"] == date(2026, 12, 1)
     assert df.filter("checked_at IS NULL").count() == 0
+
+
+def test_checked_at_is_correct_when_the_machine_is_not_on_utc(spark, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "Asia/Kolkata")
+        time.tzset()
+        df = results_to_df(spark, [CheckResult("a", "t", True, "0", "0")], date(2026, 12, 1))
+        stored = df.select(F.unix_timestamp("checked_at")).first()[0]
+    time.tzset()
+    assert abs(stored - time.time()) < 300

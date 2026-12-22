@@ -1,9 +1,15 @@
 import os
+import time
 
 import pytest
 from pyspark.sql import SparkSession
 
 os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
+
+# collect() converts timestamps to the machine's timezone, so pin it to UTC.
+os.environ["TZ"] = "UTC"
+if hasattr(time, "tzset"):  # not available on Windows
+    time.tzset()
 
 # Set CUSTOMER360_DELTA=1 to run the Delta Lake tests as well. They need the
 # delta-spark package and network access to Maven Central for its jars (CI has both).

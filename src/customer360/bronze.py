@@ -39,7 +39,7 @@ def ingest_all(
     spark: SparkSession, raw_dir: str | Path, batch_id: str, ingested_at: datetime | None = None
 ) -> dict[str, DataFrame]:
     """Read every known source file from raw_dir. Missing files raise early."""
-    ingested_at = ingested_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    ingested_at = ingested_at or datetime.now(timezone.utc)
     # Local folders and Databricks /Volumes paths can both be checked with pathlib;
     # cloud URIs (s3://, abfss://) are left for Spark to resolve.
     checkable = "://" not in str(raw_dir)

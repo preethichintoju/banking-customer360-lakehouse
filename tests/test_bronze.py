@@ -1,6 +1,8 @@
+import time
 from datetime import datetime
 
 import pytest
+from pyspark.sql import functions as F
 
 from customer360.bronze import AUDIT_COLUMNS, add_audit_columns, ingest_all
 from customer360.datagen import generate_dataset, write_dataset
@@ -62,3 +64,13 @@ def test_add_audit_columns_without_file_metadata(spark):
     out = add_audit_columns(df, "transactions", "b9", INGESTED_AT)
     assert out.first()["_source_file"] is None
     assert out.columns == SOURCE_COLUMNS["transactions"] + AUDIT_COLUMNS
+
+
+def test_ingest_time_is_correct_when_the_machine_is_not_on_utc(spark, raw_dir, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "Asia/Kolkata")
+        time.tzset()
+        df = ingest_all(spark, raw_dir, batch_id="b1")["accounts"]
+        stored = df.select(F.unix_timestamp("_ingested_at")).first()[0]
+    time.tzset()
+    assert abs(stored - time.time()) < 300
