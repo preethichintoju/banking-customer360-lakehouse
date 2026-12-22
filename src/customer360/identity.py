@@ -5,8 +5,9 @@ and date of birth are equal. Records missing either value are not matched and
 get an id of their own, keyed on their source id, so they are never merged by
 mistake.
 
-Ids are stable across runs: pass the previous crosswalk and existing customers
-keep their id, while new match keys are numbered after the current maximum.
+Ids are stable across runs. A source record that already has an id keeps it, even
+if the name or date of birth is corrected later. The crosswalk also keeps records
+that are missing from the current run, so an id is never given to someone else.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ ID_PREFIX = "C360-"
 ID_DIGITS = 8
 SOURCE_PRIORITY = {"CORE": 1, "LOANS": 2, "CARDS": 3}  # lower wins a tie
 GOLDEN_ATTRIBUTES = ["full_name", "dob", "mobile", "email", "address", "city"]
-XREF_COLUMNS = ["source_system", "source_customer_id", "match_key", "common_customer_id"]
+SOURCE_KEY = ["source_system", "source_customer_id"]
+XREF_COLUMNS = [*SOURCE_KEY, "match_key", "common_customer_id"]
 
 
 def add_match_key(df: DataFrame, salt: str) -> DataFrame:
@@ -39,30 +41,36 @@ def format_id(num_col):
 def assign_common_ids(
     customers: DataFrame, salt: str, previous_xref: DataFrame | None = None
 ) -> DataFrame:
-    """Return the crosswalk: one row per source record with its common_customer_id."""
+    """Return the crosswalk: one row per source record ever seen with its common_customer_id.
+
+    A record gets its id from, in order: its own previous id, a known record with
+    the same match key, or the next free number.
+    """
     keyed = customers if "match_key" in customers.columns else add_match_key(customers, salt)
-    keys = keyed.select("match_key").distinct()
+    keyed = keyed.select(*SOURCE_KEY, "match_key")
 
     if previous_xref is None:
-        known = keys.limit(0).withColumn("common_customer_id", F.lit(None).cast("string"))
-        start = 0
-    else:
-        known = previous_xref.select("match_key", "common_customer_id").distinct()
-        max_num = known.select(
-            F.max(F.substring("common_customer_id", len(ID_PREFIX) + 1, ID_DIGITS).cast("int"))
-        ).first()[0]
-        start = max_num or 0
+        previous_xref = keyed.limit(0).withColumn("common_customer_id", F.lit(None).cast("string"))
+    max_num = previous_xref.select(
+        F.max(F.substring("common_customer_id", len(ID_PREFIX) + 1, ID_DIGITS).cast("int"))
+    ).first()[0]
 
-    existing = keys.join(known, "match_key", "inner")
+    seen_before = keyed.join(previous_xref.select(*SOURCE_KEY, "common_customer_id"), SOURCE_KEY)
+    not_in_this_run = previous_xref.join(keyed, SOURCE_KEY, "left_anti")
+    known = seen_before.select(*XREF_COLUMNS).unionByName(not_in_this_run.select(*XREF_COLUMNS))
+
+    known_keys = known.groupBy("match_key").agg(F.min("common_customer_id").alias("common_customer_id"))
+    unseen = keyed.join(previous_xref, SOURCE_KEY, "left_anti")
     # Ordering by match_key keeps numbering deterministic between reruns of the same data.
     # The window has no partition, which is fine for customer-master volumes.
-    new = (
-        keys.join(known, "match_key", "left_anti")
-        .withColumn("_n", F.row_number().over(Window.orderBy("match_key")) + F.lit(start))
+    new_keys = (
+        unseen.select("match_key").distinct()
+        .join(known_keys, "match_key", "left_anti")
+        .withColumn("_n", F.row_number().over(Window.orderBy("match_key")) + F.lit(max_num or 0))
         .select("match_key", format_id(F.col("_n")).alias("common_customer_id"))
     )
-    ids = existing.unionByName(new)
-    return keyed.join(ids, "match_key", "left").select(*XREF_COLUMNS)
+    added = unseen.join(known_keys.unionByName(new_keys), "match_key").select(*XREF_COLUMNS)
+    return known.unionByName(added)
 
 
 def build_golden_record(customers: DataFrame, xref: DataFrame) -> DataFrame:

@@ -118,3 +118,32 @@ def test_match_key_cannot_be_rebuilt_without_the_salt(spark):
     key = add_match_key(df, SALT).first()["match_key"]
     assert key != hashlib.sha256(b"ASHA RAO|1990-01-01").hexdigest()
     assert key != add_match_key(df, "another-salt-99").first()["match_key"]
+
+
+def _person(system, source_id, name, dob=D):
+    return (system, source_id, name, dob, None, None, None, None, None)
+
+
+def test_id_of_a_customer_missing_from_a_run_is_never_given_to_someone_else(spark):
+    asha, ravi = _person("CORE", "CB1", "ASHA RAO"), _person("CORE", "CB2", "RAVI RAO")
+    xref1 = assign_common_ids(_customers(spark, [asha, ravi]), SALT)
+    first = _ids(xref1)
+    last = max(first, key=first.get)
+    stays = asha if last == ("CORE", "CB2") else ravi
+
+    xref2 = assign_common_ids(_customers(spark, [stays]), SALT, previous_xref=xref1)
+    run3 = _customers(spark, [stays, _person("CORE", "CB3", "NEHA RAO")])
+    third = _ids(assign_common_ids(run3, SALT, previous_xref=xref2))
+
+    assert third[("CORE", "CB3")] == "C360-00000003"
+    assert third[last] == first[last]
+
+
+def test_correcting_a_name_keeps_the_customer_id(spark):
+    xref1 = assign_common_ids(_customers(spark, [_person("CORE", "CB1", "ASHA RAO")]), SALT)
+    run2 = _customers(spark, [
+        _person("CORE", "CB1", "ASHA REDDY"),
+        _person("CARDS", "CC1", "ASHA REDDY"),  # new record that matches the corrected name
+    ])
+    ids = _ids(assign_common_ids(run2, SALT, previous_xref=xref1))
+    assert ids == {("CORE", "CB1"): "C360-00000001", ("CARDS", "CC1"): "C360-00000001"}
