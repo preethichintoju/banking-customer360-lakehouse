@@ -24,6 +24,7 @@ from customer360.standardize import (
     standardize_accounts,
     standardize_customers,
     standardize_transactions,
+    upsert_transactions,
 )
 from customer360.storage import CatalogStore, LocalParquetStore, TableStore
 
@@ -56,7 +57,12 @@ def run_silver(spark: SparkSession, store: TableStore, salt: str) -> None:
     store.write(mask_customers(golden, salt), "silver", "customers_masked")
 
     store.write(standardize_accounts(store.read("bronze", "accounts")), "silver", "accounts")
-    store.write(standardize_transactions(store.read("bronze", "transactions")), "silver", "transactions")
+
+    # Customers and accounts arrive as full snapshots, transactions only as new rows.
+    txns = standardize_transactions(store.read("bronze", "transactions"))
+    if store.exists("silver", "transactions"):
+        txns = upsert_transactions(store.read("silver", "transactions"), txns)
+    store.write(txns, "silver", "transactions")
     log.info("silver written")
 
 
@@ -82,7 +88,9 @@ def collect_quality_checks(store: TableStore) -> list[quality.CheckResult]:
     clean = store.read("silver", "customers_clean")
     masked = store.read("silver", "customers_masked")
     accounts = store.read("silver", "accounts")
-    txns = store.read("silver", "transactions")
+    # Only this batch: older transactions may belong to accounts that have since been closed.
+    batch_ids = standardize_transactions(store.read("bronze", "transactions")).select("txn_id")
+    txns = store.read("silver", "transactions").join(batch_ids, "txn_id", "left_semi")
     dim = store.read("gold", "dim_customer")
     c360 = store.read("gold", "customer_360")
     linked = gold.link_accounts(accounts, xref)

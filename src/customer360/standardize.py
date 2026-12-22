@@ -143,3 +143,8 @@ def standardize_transactions(df: DataFrame) -> DataFrame:
         F.upper(F.trim("txn_type")).alias("txn_type"),
         F.upper(F.trim("channel")).alias("channel"),
     ).dropDuplicates(["txn_id"])
+
+
+def upsert_transactions(history: DataFrame, batch: DataFrame) -> DataFrame:
+    """Add a batch to the history. A transaction that is sent again replaces the old row."""
+    return history.join(batch, "txn_id", "left_anti").unionByName(batch)

@@ -95,3 +95,23 @@ def test_cli_requires_a_salt(monkeypatch):
     monkeypatch.delenv("CUSTOMER360_SALT", raising=False)
     with pytest.raises(SystemExit):
         main(["--raw", "x", "--out", "y", "--run-date", "2026-12-01"])
+
+
+def test_activity_covers_transactions_from_earlier_batches(two_runs):
+    store, _ = two_runs
+    sent = sum(len(generate_dataset(N, seed=21, batch=b)["transactions"]) for b in (1, 2))
+    assert store.read("silver", "transactions").count() == sent
+    counted = store.read("gold", "customer_360").agg({"txn_count_90d": "sum"}).first()[0]
+    assert counted == sent  # both batches fall inside the 90 days
+
+
+def test_old_transactions_of_a_closed_account_do_not_fail_the_run(spark, tmp_path):
+    day1, day2 = generate_dataset(30, seed=5, batch=1), generate_dataset(30, seed=5, batch=2)
+    closed = day1["transactions"][0]["account_id"]
+    day2["accounts"] = [a for a in day2["accounts"] if a["account_id"] != closed]
+    day2["transactions"] = [t for t in day2["transactions"] if t["account_id"] != closed]
+    write_dataset(day1, tmp_path / "raw1")
+    write_dataset(day2, tmp_path / "raw2")
+    store = LocalParquetStore(spark, tmp_path / "out")
+    run_pipeline(spark, store, str(tmp_path / "raw1"), DAY1, SALT)
+    run_pipeline(spark, store, str(tmp_path / "raw2"), DAY2, SALT)
