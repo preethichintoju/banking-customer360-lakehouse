@@ -65,7 +65,7 @@ current highest id.
 | Column | Masked as | Example |
 |---|---|---|
 | Name | salted SHA-256 token | `N_4B85C79C86F7` |
-| Email | salted token at a fake domain | `user_3f9a1c22b0@masked.example` |
+| Email | salted token at a fake domain | `user_0baf93799a@masked.example` |
 | Address | salted SHA-256 token | `A_D47BE1D4B6CB` |
 | Mobile | last four digits | `XXXXXX0471` |
 | Date of birth | birth year | `1994` |
@@ -105,7 +105,7 @@ stopping the run.
 
 ## Results on the sample data
 
-500 customers, two daily batches (`make data` generates them):
+500 customers, two daily batches (`make data` then `make run`):
 
 | | Rows |
 |---|---|
@@ -115,7 +115,7 @@ stopping the run.
 | `dim_customer` after batch 2 | 551 (51 customers moved) |
 | Data quality checks | 14 passed |
 
-A local run of all four stages takes about 10 seconds on a laptop.
+A local run of all four stages on this data takes about 10 seconds.
 
 ## Running it locally
 
