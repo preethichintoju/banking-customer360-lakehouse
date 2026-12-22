@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "customer360"
+version = "0.1.0"
+description = "Banking Customer 360 lakehouse pipeline with PII masking, SCD Type 2 history and data quality checks"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Preethi Chintoju" }]
+dependencies = []
+
+[project.optional-dependencies]
+# Databricks runtimes already ship PySpark, so it is only needed for local runs.
+local = ["pyspark>=3.5,<4.0"]
+dev = ["pyspark>=3.5,<4.0", "pytest>=8", "pytest-cov>=5", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
