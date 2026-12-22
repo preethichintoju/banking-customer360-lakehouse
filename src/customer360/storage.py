@@ -28,7 +28,17 @@ class LocalParquetStore:
     def _path(self, layer: str, name: str) -> str:
         return str(self.base / layer / name)
 
+    def _backup(self, layer: str, name: str) -> Path:
+        return self.base / layer / f"{name}__old"
+
+    def _restore(self, layer: str, name: str) -> None:
+        """Put the old table back if a previous run stopped halfway through a swap."""
+        final, backup = self.base / layer / name, self._backup(layer, name)
+        if backup.exists() and not final.exists():
+            backup.rename(final)
+
     def read(self, layer: str, name: str) -> DataFrame:
+        self._restore(layer, name)
         return self.spark.read.parquet(self._path(layer, name))
 
     def write(self, df: DataFrame, layer: str, name: str, mode: str = "overwrite") -> None:
@@ -38,12 +48,19 @@ class LocalParquetStore:
         tmp = self.base / layer / f"{name}__tmp"
         if mode == "overwrite":
             df.write.mode("overwrite").parquet(str(tmp))
-            shutil.rmtree(final, ignore_errors=True)
+            # The old table is kept until the new one is in place, so a crash can't lose it.
+            self._restore(layer, name)
+            backup = self._backup(layer, name)
+            shutil.rmtree(backup, ignore_errors=True)
+            if final.exists():
+                final.rename(backup)
             tmp.rename(final)
+            shutil.rmtree(backup, ignore_errors=True)
         else:
             df.write.mode(mode).parquet(str(final))
 
     def exists(self, layer: str, name: str) -> bool:
+        self._restore(layer, name)
         return (self.base / layer / name / "_SUCCESS").exists()
 
 
