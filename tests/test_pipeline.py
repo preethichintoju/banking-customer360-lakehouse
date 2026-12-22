@@ -115,3 +115,41 @@ def test_old_transactions_of_a_closed_account_do_not_fail_the_run(spark, tmp_pat
     store = LocalParquetStore(spark, tmp_path / "out")
     run_pipeline(spark, store, str(tmp_path / "raw1"), DAY1, SALT)
     run_pipeline(spark, store, str(tmp_path / "raw2"), DAY2, SALT)
+
+
+def _run_with(spark, tmp_path, data):
+    write_dataset(data, tmp_path / "raw")
+    store = LocalParquetStore(spark, tmp_path / "out")
+    run_pipeline(spark, store, str(tmp_path / "raw"), DAY1, SALT)
+    return store
+
+
+def test_unreadable_birth_dates_stop_the_run_before_ids_are_assigned(spark, tmp_path):
+    data = generate_dataset(30, seed=5)
+    for row in data["loans_customers"]:
+        row["date_of_birth"] = "31-12-1990"  # the loans system changed its date format
+    with pytest.raises(DataQualityError, match="dob, LOANS"):
+        _run_with(spark, tmp_path, data)
+    assert not LocalParquetStore(spark, tmp_path / "out").exists("silver", "customer_xref")
+
+
+def test_unreadable_amounts_stop_the_run(spark, tmp_path):
+    data = generate_dataset(30, seed=5)
+    for row in data["transactions"]:
+        row["amount"] = "1.000,50"
+    with pytest.raises(DataQualityError, match="amount"):
+        _run_with(spark, tmp_path, data)
+
+
+def test_a_single_bad_birth_date_does_not_stop_the_run(spark, tmp_path):
+    data = generate_dataset(60, seed=5)
+    data["core_banking_customers"][0]["dob"] = "unknown"
+    _run_with(spark, tmp_path, data)
+
+
+def test_source_and_target_counts_are_compared(two_runs):
+    store, _ = two_runs
+    dq = store.read("gold", "dq_results").filter("check = 'row_count_equal' AND passed")
+    assert {r["table"] for r in dq.collect()} == {
+        "silver.customers_clean", "silver.accounts", "silver.transactions", "gold.customer_360",
+    }

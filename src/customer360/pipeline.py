@@ -13,7 +13,8 @@ import logging
 import os
 from datetime import date, datetime
 
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
 from customer360 import gold, quality
 from customer360.bronze import ingest_all
@@ -32,6 +33,7 @@ log = logging.getLogger("customer360")
 
 KEY = "common_customer_id"
 SCD2_TRACKED = ["address_token", "city", "mobile_masked", "email_masked"]
+MAX_UNREADABLE = 0.05  # share of values per source that may fail to parse
 SALT_ENV_VAR = "CUSTOMER360_SALT"
 
 
@@ -41,19 +43,38 @@ def run_bronze(spark: SparkSession, store: TableStore, raw_dir: str, batch_id: s
         log.info("bronze.%s written", table)
 
 
+def _customer_input_check(clean: DataFrame) -> quality.CheckResult:
+    return quality.max_null_rate(
+        clean, "silver.customers_clean", ["full_name", "dob", "updated_at"], MAX_UNREADABLE,
+        by="source_system",
+    )
+
+
+def _source_customer_ids(store: TableStore) -> DataFrame:
+    """Distinct customer ids per source system, straight from bronze."""
+    return (
+        store.read("bronze", "core_banking_customers").select("_source_system", F.trim("cust_no").alias("id"))
+        .union(store.read("bronze", "cards_customers").select("_source_system", F.trim("card_cust_id")))
+        .union(store.read("bronze", "loans_customers").select("_source_system", F.trim("loan_cust_ref")))
+        .distinct()
+    )
+
+
 def run_silver(spark: SparkSession, store: TableStore, salt: str) -> None:
     bronze = {t: store.read("bronze", t) for t in
               ["core_banking_customers", "cards_customers", "loans_customers"]}
-    customers = standardize_customers(bronze)
+    # Restricted table: cleaned but unmasked. Only the pipeline should read it.
+    store.write(standardize_customers(bronze), "silver", "customers_clean")
+    customers = store.read("silver", "customers_clean")
+    # Checked here as well as in the quality stage: ids are permanent, so they must not
+    # be assigned from a feed that could not be read properly.
+    quality.assert_passed([_customer_input_check(customers)])
+
     previous_xref = store.read("silver", "customer_xref") if store.exists("silver", "customer_xref") else None
     xref = assign_common_ids(customers, salt, previous_xref)
-
-    # Restricted table: cleaned but unmasked. Only the pipeline should read it.
-    store.write(customers, "silver", "customers_clean")
     store.write(xref, "silver", "customer_xref")
 
-    clean = store.read("silver", "customers_clean")
-    golden = build_golden_record(clean, store.read("silver", "customer_xref"))
+    golden = build_golden_record(customers, store.read("silver", "customer_xref"))
     store.write(mask_customers(golden, salt), "silver", "customers_masked")
 
     store.write(standardize_accounts(store.read("bronze", "accounts")), "silver", "accounts")
@@ -97,8 +118,20 @@ def collect_quality_checks(store: TableStore) -> list[quality.CheckResult]:
     current = dim.filter("is_current")
 
     return [
-        quality.not_null(xref, "silver.customer_xref", [KEY]),
+        # source to target
+        quality.row_count_equal("silver.customers_clean", clean, _source_customer_ids(store)),
+        quality.row_count_equal("silver.accounts", accounts, store.read("bronze", "accounts")),
+        quality.row_count_equal("silver.transactions", txns, batch_ids),
+        _customer_input_check(clean),
+        quality.max_null_rate(txns, "silver.transactions", ["txn_ts", "amount"], MAX_UNREADABLE),
+        # keys and masking
+        quality.not_null(xref, "silver.customer_xref", ["source_customer_id", KEY]),
         quality.unique(xref, "silver.customer_xref", ["source_system", "source_customer_id"]),
+        # Two ids for one name and date of birth: may be the same person, needs a manual look.
+        quality.unique(
+            xref.select("match_key", KEY).distinct(), "silver.customer_xref", ["match_key"],
+            severity=quality.WARN,
+        ),
         quality.unique(masked, "silver.customers_masked", [KEY]),
         quality.matches_pattern(masked, "silver.customers_masked", "mobile_masked", MASKED_MOBILE_PATTERN),
         quality.no_raw_values(

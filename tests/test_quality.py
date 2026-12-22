@@ -12,6 +12,7 @@ from customer360.quality import (
     assert_passed,
     failures,
     matches_pattern,
+    max_null_rate,
     no_raw_values,
     not_null,
     one_current_row_per_key,
@@ -133,3 +134,12 @@ def test_checked_at_is_correct_when_the_machine_is_not_on_utc(spark, monkeypatch
         stored = df.select(F.unix_timestamp("checked_at")).first()[0]
     time.tzset()
     assert abs(stored - time.time()) < 300
+
+
+def test_max_null_rate_reports_the_worst_group(spark):
+    df = spark.createDataFrame(
+        [("CORE", 1), ("CORE", 2), ("CORE", 3), ("LOANS", 4), ("LOANS", None)], "system string, v int"
+    )
+    assert max_null_rate(df, "t", ["v"], 0.25).passed  # 1 in 5 overall
+    result = max_null_rate(df, "t", ["v"], 0.25, by="system")
+    assert not result.passed and result.observed == "50.0% null (v, LOANS)"

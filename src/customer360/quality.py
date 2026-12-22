@@ -45,6 +45,23 @@ def not_null(df: DataFrame, table: str, cols: list[str], severity: str = ERROR) 
     return CheckResult(name, table, bad == 0, f"{bad} rows with nulls", "0", severity)
 
 
+def max_null_rate(
+    df: DataFrame, table: str, cols: list[str], max_rate: float, by: str | None = None, severity: str = ERROR
+) -> CheckResult:
+    """Values that can't be parsed become null in silver. A few are normal, but many mean
+    the feed is broken. With `by`, every group (e.g. source system) is checked on its own."""
+    null_rates = [F.avg(F.col(c).isNull().cast("int")).alias(c) for c in cols]
+    rates = df.groupBy(*([by] if by else [])).agg(*null_rates)
+    worst, where = 0.0, "none"
+    for row in rates.collect():
+        for c in cols:
+            if (row[c] or 0.0) > worst:
+                worst, where = row[c], f"{c}, {row[by]}" if by else c
+    name = f"max_null_rate({', '.join(cols)})"
+    observed = f"{worst:.1%} null ({where})"
+    return CheckResult(name, table, worst <= max_rate, observed, f"<= {max_rate:.0%}", severity)
+
+
 def unique(df: DataFrame, table: str, cols: list[str], severity: str = ERROR) -> CheckResult:
     dupes = df.groupBy(*cols).count().filter("count > 1").count()
     name = f"unique({', '.join(cols)})"
