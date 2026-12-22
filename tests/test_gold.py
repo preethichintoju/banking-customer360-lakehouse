@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -111,6 +111,17 @@ def test_activity_only_counts_last_90_days_up_to_as_of(c360):
     assert c1["debit_amount_90d"] == D("1200.00")
     assert c1["credit_amount_90d"] == D("5000.00")
     assert c1["last_txn_ts"] == datetime(2026, 12, 1, 23)
+
+
+def test_activity_window_is_exactly_90_days(dim, xref, accounts, spark):
+    daily = [(f"T{i}", "A1", datetime(2026, 12, 1, 10) - timedelta(days=i), D("1.00"), "DEBIT", "UPI")
+             for i in range(100)]
+    txns = spark.createDataFrame(
+        daily, "txn_id string, account_id string, txn_ts timestamp, amount decimal(18,2),"
+        " txn_type string, channel string",
+    )
+    rows = build_customer_360(dim, link_accounts(accounts, xref), txns, AS_OF)
+    assert rows.filter("common_customer_id = 'C1'").first()["txn_count_90d"] == 90
 
 
 def test_customer_without_activity_gets_zeros_not_nulls(c360):

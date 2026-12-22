@@ -48,7 +48,7 @@ def _account_summary(linked_accounts: DataFrame) -> DataFrame:
 
 
 def _activity_summary(linked_accounts: DataFrame, transactions: DataFrame, as_of: date) -> DataFrame:
-    start = as_of - timedelta(days=ACTIVITY_WINDOW_DAYS)
+    start = as_of - timedelta(days=ACTIVITY_WINDOW_DAYS - 1)  # the as-of day counts too
     recent = transactions.filter(
         (F.col("txn_ts") >= F.lit(start).cast("timestamp"))
         & (F.col("txn_ts") < F.lit(as_of + timedelta(days=1)).cast("timestamp"))
