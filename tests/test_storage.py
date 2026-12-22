@@ -20,3 +20,19 @@ def test_local_store_overwrite_replaces_data(spark, tmp_path):
 def test_catalog_store_builds_three_level_names(spark):
     store = CatalogStore(spark, catalog="workspace")
     assert store.table_name("silver", "customers") == "workspace.silver.customers"
+
+
+def test_local_store_can_overwrite_a_table_it_just_read(spark, tmp_path):
+    store = LocalParquetStore(spark, tmp_path)
+    store.write(spark.createDataFrame([(1,), (2,)], ["id"]), "silver", "t")
+    current = store.read("silver", "t")
+    store.write(current.union(spark.createDataFrame([(3,)], ["id"])), "silver", "t")
+    assert sorted(r["id"] for r in store.read("silver", "t").collect()) == [1, 2, 3]
+    assert not (tmp_path / "silver" / "t__tmp").exists()
+
+
+def test_local_store_append(spark, tmp_path):
+    store = LocalParquetStore(spark, tmp_path)
+    store.write(spark.createDataFrame([(1,)], ["id"]), "gold", "log", mode="append")
+    store.write(spark.createDataFrame([(2,)], ["id"]), "gold", "log", mode="append")
+    assert store.read("gold", "log").count() == 2

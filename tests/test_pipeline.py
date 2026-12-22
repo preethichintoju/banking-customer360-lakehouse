@@ -1,0 +1,97 @@
+"""End-to-end runs on generated data: two daily batches, then a broken feed."""
+
+from datetime import date
+
+import pytest
+
+from customer360.datagen import generate_dataset, write_dataset
+from customer360.pipeline import main, run_pipeline
+from customer360.quality import DataQualityError
+from customer360.storage import LocalParquetStore
+
+SALT = "pipeline-test-salt"
+DAY1 = date(2026, 12, 1)
+DAY2 = date(2026, 12, 16)
+N = 120
+
+
+@pytest.fixture(scope="module")
+def two_runs(spark, tmp_path_factory):
+    base = tmp_path_factory.mktemp("e2e")
+    raw1, raw2, out = base / "raw1", base / "raw2", base / "out"
+    write_dataset(generate_dataset(N, seed=21, batch=1), raw1)
+    write_dataset(generate_dataset(N, seed=21, batch=2), raw2)
+    store = LocalParquetStore(spark, out)
+
+    run_pipeline(spark, store, str(raw1), DAY1, SALT)
+    after_day1 = {
+        "xref": {(r["source_system"], r["source_customer_id"]): r["common_customer_id"]
+                 for r in store.read("silver", "customer_xref").collect()},
+        "dim_rows": store.read("gold", "dim_customer").count(),
+    }
+    run_pipeline(spark, store, str(raw2), DAY2, SALT)
+    return store, after_day1
+
+
+def test_one_common_id_per_person(two_runs):
+    store, _ = two_runs
+    assert store.read("silver", "customers_masked").count() == N
+
+
+def test_ids_are_stable_between_runs(two_runs):
+    store, after_day1 = two_runs
+    day2 = {(r["source_system"], r["source_customer_id"]): r["common_customer_id"]
+            for r in store.read("silver", "customer_xref").collect()}
+    assert day2 == after_day1["xref"]
+
+
+def test_second_batch_adds_history_for_customers_who_moved(two_runs):
+    store, after_day1 = two_runs
+    dim = store.read("gold", "dim_customer")
+    assert after_day1["dim_rows"] == N
+    closed = dim.filter("NOT is_current")
+    assert 0 < closed.count() < N
+    assert closed.filter(f"effective_to = DATE'{date(2026, 12, 15)}'").count() == closed.count()
+    assert dim.filter("is_current").count() == N
+
+
+def test_customer_360_has_one_row_per_customer_with_accounts(two_runs):
+    store, _ = two_runs
+    c360 = store.read("gold", "customer_360")
+    assert c360.count() == N
+    assert c360.filter("num_accounts = 0").count() == 0
+    assert c360.select("as_of_date").distinct().first()[0] == DAY2
+
+
+def test_quality_results_are_appended_per_run(two_runs):
+    store, _ = two_runs
+    dq = store.read("gold", "dq_results")
+    assert {r["run_date"] for r in dq.select("run_date").distinct().collect()} == {DAY1, DAY2}
+    assert dq.filter("severity = 'error' AND NOT passed").count() == 0
+
+
+def test_gold_tables_contain_no_raw_pii(two_runs):
+    store, _ = two_runs
+    raw = generate_dataset(N, seed=21, batch=2)["core_banking_customers"]
+    gold_text = " ".join(
+        str(v) for r in store.read("gold", "customer_360").collect() for v in r.asDict().values()
+    )
+    for person in raw[:20]:
+        assert person["mobile"] not in gold_text
+        assert person["email"] not in gold_text
+        assert person["full_name"].upper() not in gold_text
+
+
+def test_pipeline_stops_when_transactions_point_to_unknown_accounts(spark, tmp_path):
+    data = generate_dataset(30, seed=5)
+    data["transactions"][0]["account_id"] = "ACC_DOES_NOT_EXIST"
+    write_dataset(data, tmp_path / "raw")
+    store = LocalParquetStore(spark, tmp_path / "out")
+    with pytest.raises(DataQualityError, match="silver.transactions"):
+        run_pipeline(spark, store, str(tmp_path / "raw"), DAY1, SALT)
+
+
+def test_cli_requires_a_salt(monkeypatch):
+    monkeypatch.delenv("CUSTOMER360_SALT", raising=False)
+    with pytest.raises(SystemExit):
+        main(["--raw", "x", "--out", "y", "--run-date", "2026-12-01"])

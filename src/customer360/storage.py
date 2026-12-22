@@ -7,6 +7,7 @@ so the same functions run in both places.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Protocol
 
@@ -31,7 +32,16 @@ class LocalParquetStore:
         return self.spark.read.parquet(self._path(layer, name))
 
     def write(self, df: DataFrame, layer: str, name: str, mode: str = "overwrite") -> None:
-        df.write.mode(mode).parquet(self._path(layer, name))
+        # Write to a temp folder first and swap it in, so a job can overwrite a table it
+        # read earlier in the same run (Parquet would otherwise delete its own input).
+        final = self.base / layer / name
+        tmp = self.base / layer / f"{name}__tmp"
+        if mode == "overwrite":
+            df.write.mode("overwrite").parquet(str(tmp))
+            shutil.rmtree(final, ignore_errors=True)
+            tmp.rename(final)
+        else:
+            df.write.mode(mode).parquet(str(final))
 
     def exists(self, layer: str, name: str) -> bool:
         return (self.base / layer / name / "_SUCCESS").exists()
