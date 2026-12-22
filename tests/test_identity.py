@@ -158,3 +158,19 @@ def test_two_people_merged_by_mistake_are_split_when_one_is_corrected(spark):
     ])
     ids = _ids(assign_common_ids(run2, SALT, previous_xref=xref1))
     assert ids == {("CORE", "CB1"): "C360-00000001", ("CORE", "CB2"): "C360-00000002"}
+
+
+def test_unreadable_birth_date_for_one_day_does_not_split_the_customer(spark):
+    good = _customers(spark, [_person("CORE", "CB1", "ASHA RAO"), _person("CARDS", "CC1", "ASHA RAO")])
+    bad = _customers(spark, [_person("CORE", "CB1", "ASHA RAO", None), _person("CARDS", "CC1", "ASHA RAO")])
+    xref1 = assign_common_ids(good, SALT)
+    xref2 = assign_common_ids(bad, SALT, previous_xref=xref1)
+    xref3 = assign_common_ids(good, SALT, previous_xref=xref2)
+    assert _ids(xref2) == _ids(xref3) == _ids(xref1)
+
+
+def test_corrected_customer_keeps_the_id_when_their_other_record_has_left_the_feed(spark):
+    run1 = _customers(spark, [_person("CORE", "CB1", "ASHA RAO"), _person("CARDS", "CC1", "ASHA RAO")])
+    run2 = _customers(spark, [_person("CORE", "CB1", "ASHA REDDY")])
+    xref2 = assign_common_ids(run2, SALT, previous_xref=assign_common_ids(run1, SALT))
+    assert set(_ids(xref2).values()) == {"C360-00000001"}

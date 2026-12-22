@@ -14,7 +14,7 @@ that are missing from the current run, so an id is never given to someone else.
 
 from __future__ import annotations
 
-from pyspark.sql import DataFrame, Window
+from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
 from customer360.masking import validate_salt
@@ -40,6 +40,11 @@ def format_id(num_col):
     return F.concat(F.lit(ID_PREFIX), F.lpad(num_col.cast("string"), ID_DIGITS, "0"))
 
 
+def source_priority() -> Column:
+    pairs = [x for k, v in SOURCE_PRIORITY.items() for x in (F.lit(k), F.lit(v))]
+    return F.create_map(*pairs)[F.col("source_system")]
+
+
 def assign_common_ids(
     customers: DataFrame, salt: str, previous_xref: DataFrame | None = None
 ) -> DataFrame:
@@ -48,8 +53,10 @@ def assign_common_ids(
     A record gets its id from, in order: its own previous id, a known record with
     the same match key, or the next free number.
     """
-    keyed = customers if "match_key" in customers.columns else add_match_key(customers, salt)
-    keyed = keyed.select(*SOURCE_KEY, "match_key")
+    keyed = add_match_key(customers, salt).select(
+        *SOURCE_KEY, "match_key",
+        (F.col("full_name").isNotNull() & F.col("dob").isNotNull()).alias("_readable"),
+    )
 
     if previous_xref is None:
         previous_xref = keyed.limit(0).withColumn("common_customer_id", F.lit(None).cast("string"))
@@ -64,18 +71,24 @@ def assign_common_ids(
     # makes the query plan grow very quickly.
     records = (
         keyed.join(previous, SOURCE_KEY, "full_outer")
+        .withColumn("_absent", F.col("match_key").isNull())
+        # A name or birth date that can't be read today says nothing new, so keep the old key.
+        .withColumn("match_key", F.when(F.col("_readable") | F.col("_old_key").isNull(), F.col("match_key"))
+                    .otherwise(F.col("_old_key")))
         .withColumn("_changed", F.coalesce(F.col("match_key") != F.col("_old_key"), F.lit(False)))
-        .withColumn("match_key", F.coalesce("match_key", "_old_key"))
+        .withColumn("_priority", source_priority())
     )
 
-    # Each id belongs to one match key, preferably one that has not changed.
+    # Each id belongs to one match key: from a record in this run if there is one, preferably
+    # unchanged. Records missing from this run keep their id until they come back.
     same_id = Window.partitionBy("_old_id")
-    owner_key = F.min(F.struct("_changed", "match_key")).over(same_id)["match_key"]
+    owner_key = F.min(F.struct("_absent", "_changed", "_priority", "match_key")).over(same_id)["match_key"]
     same_key = Window.partitionBy("match_key")
     resolved = (
         records.withColumn("_owner_key", owner_key)
-        .withColumn("_kept_id", F.when(F.col("match_key") == F.col("_owner_key"), F.col("_old_id")))
-        .withColumn("_id", F.coalesce("_kept_id", F.min("_kept_id").over(same_key)))
+        .withColumn("_owned_id", F.when(F.col("match_key") == F.col("_owner_key"), F.col("_old_id")))
+        .withColumn("_kept_id", F.when(F.col("_absent"), F.col("_old_id")).otherwise(F.col("_owned_id")))
+        .withColumn("_id", F.coalesce("_kept_id", F.min("_owned_id").over(same_key)))
     )
 
     # Number the keys that still have no id. Ordering by match_key keeps this deterministic
@@ -88,11 +101,10 @@ def assign_common_ids(
 def build_golden_record(customers: DataFrame, xref: DataFrame) -> DataFrame:
     """One row per common customer, taking each attribute from the most recently
     updated source record that has a value for it (source priority breaks ties)."""
-    priority = F.create_map(*[x for k, v in SOURCE_PRIORITY.items() for x in (F.lit(k), F.lit(v))])
     linked = customers.join(
         xref.select("source_system", "source_customer_id", "common_customer_id"),
         ["source_system", "source_customer_id"],
-    ).withColumn("_rank", -priority[F.col("source_system")])
+    ).withColumn("_rank", -source_priority())
 
     def best(attr: str):
         ranked = F.when(
