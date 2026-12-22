@@ -113,3 +113,18 @@ def test_duplicate_keys_in_snapshot_are_rejected(spark):
     s1 = snapshot(spark, [("C1", "A_1", "Pune", "N_1"), ("C1", "A_2", "Pune", "N_1")])
     with pytest.raises(ValueError, match="duplicate"):
         apply_scd2(None, s1, KEY, TRACKED, DAY1)
+
+
+def test_second_change_on_the_same_day_replaces_that_days_version(spark, first_load):
+    s2 = snapshot(spark, [("C1", "A_9", "Chennai", "N_1")])
+    s3 = snapshot(spark, [("C1", "A_7", "Kolkata", "N_1")])
+    dim = apply_scd2(apply_scd2(first_load, s2, KEY, TRACKED, DAY2), s3, KEY, TRACKED, DAY2)
+    old, new = by_key(dim, "C1")
+    assert old["city"] == "Pune" and old["effective_to"] == date(2026, 12, 15)
+    assert new["city"] == "Kolkata" and new["effective_from"] == DAY2 and new["is_current"]
+
+
+def test_change_dated_before_the_current_version_is_rejected(spark, first_load):
+    s2 = snapshot(spark, [("C1", "A_9", "Chennai", "N_1")])
+    with pytest.raises(ValueError, match="older than"):
+        apply_scd2(first_load, s2, KEY, TRACKED, date(2026, 11, 30))

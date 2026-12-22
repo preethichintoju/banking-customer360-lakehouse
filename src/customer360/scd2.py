@@ -4,6 +4,9 @@ Tracked columns (address, city, ...) get a new version row whenever they change;
 the old row is closed the day before the new one starts. Other attributes are
 overwritten on the current row (Type 1).
 
+If a customer changes again on the day their current version started, that version is
+corrected in place. A change dated before the current version is rejected.
+
 Two implementations of the same rules:
 - apply_scd2(): pure DataFrame logic. Used for local runs and unit tests, and handy
   for back-filling a dimension in one go.
@@ -36,6 +39,14 @@ def _check_unique_keys(df: DataFrame, key: str) -> None:
     if dupes:
         sample = ", ".join(str(r[key]) for r in dupes)
         raise ValueError(f"Incoming snapshot has duplicate {key} values (e.g. {sample})")
+
+
+def _check_not_older_than_current(changed_from: DataFrame, effective: date) -> None:
+    late = changed_from.filter(F.col("effective_from") > F.lit(effective)).count()
+    if late:
+        raise ValueError(
+            f"Effective date {effective} is older than the current version of {late} changed customer(s)"
+        )
 
 
 def _output_columns(key: str, attrs: list[str]) -> list[str]:
@@ -84,6 +95,7 @@ def apply_scd2(
     only_incoming = F.col(f"c.{key}").isNull()
 
     cols = _output_columns(key, attrs)
+    _check_not_older_than_current(joined.filter(changed).select("c.effective_from"), effective)
 
     # Customers not in this snapshot stay as they are (no deletes from a partial feed).
     untouched = joined.filter(only_current).select("c.*").select(*cols)
@@ -95,7 +107,7 @@ def apply_scd2(
     ).toDF(*cols)
 
     closed = (
-        joined.filter(changed)
+        joined.filter(changed & (F.col("c.effective_from") < F.lit(effective)))
         .select("c.*")
         .withColumn("effective_to", F.lit(effective - timedelta(days=1)).cast("date"))
         .withColumn("is_current", F.lit(False))
@@ -121,6 +133,7 @@ def merge_scd2_delta(
 
     Changed rows are staged twice: once with their key (to close the current row)
     and once with a null merge key (so they fall into NOT MATCHED and are inserted).
+    A second change on the same day needs no new row, so it is staged only once.
     """
     from delta.tables import DeltaTable  # only available where Delta Lake is installed
 
@@ -133,14 +146,16 @@ def merge_scd2_delta(
         return
 
     target = DeltaTable.forName(spark, table_name)
-    current = target.toDF().filter("is_current").select(key, "row_hash")
+    current = target.toDF().filter("is_current").select(key, "row_hash", "effective_from")
     changed = (
         incoming.alias("i")
         .join(current.alias("c"), key)
         .filter(F.col("i.row_hash") != F.col("c.row_hash"))
-        .select("i.*")
     )
-    staged = changed.withColumn("_merge_key", F.lit(None).cast(incoming.schema[key].dataType)).unionByName(
+    _check_not_older_than_current(changed.select("c.effective_from"), effective)
+    new_versions = changed.filter(F.col("c.effective_from") < F.lit(effective)).select("i.*")
+    no_key = F.lit(None).cast(incoming.schema[key].dataType)
+    staged = new_versions.withColumn("_merge_key", no_key).unionByName(
         incoming.withColumn("_merge_key", F.col(key))
     )
     staged = (
@@ -156,8 +171,12 @@ def merge_scd2_delta(
         target.alias("t")
         .merge(staged.alias("s"), f"t.{key} = s._merge_key AND t.is_current")
         .whenMatchedUpdate(
-            condition="t.row_hash <> s.row_hash",
+            condition="t.row_hash <> s.row_hash AND t.effective_from < s.effective_from",
             set={"is_current": "false", "effective_to": f"DATE'{effective - timedelta(days=1)}'"},
+        )
+        .whenMatchedUpdate(
+            condition="t.row_hash <> s.row_hash",  # same day
+            set={c: f"s.{c}" for c in [*attrs, "row_hash"]},
         )
         .whenMatchedUpdate(
             condition="t.row_hash = s.row_hash",

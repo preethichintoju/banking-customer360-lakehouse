@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from customer360.scd2 import apply_scd2, merge_scd2_delta
 
 KEY = "common_customer_id"
@@ -24,6 +26,7 @@ def test_delta_merge_matches_dataframe_implementation(delta_spark):
         (date(2026, 12, 16), [("C1", "A_9", "Chennai", "N_1"), ("C2", "A_2", "Mumbai", "N_2b"),
                               ("C3", "A_3", "Pune", "N_3")]),
         (date(2027, 1, 1), [("C1", "A_7", "Kolkata", "N_1")]),
+        (date(2027, 1, 1), [("C1", "A_8", "Pune", "N_1b")]),  # corrected on the same day
     ]
 
     expected = None
@@ -33,4 +36,8 @@ def test_delta_merge_matches_dataframe_implementation(delta_spark):
         expected = apply_scd2(expected, snap, KEY, TRACKED, day)
 
     assert _rows(spark.table(table)) == _rows(expected)
+
+    late = spark.createDataFrame([("C1", "A_0", "Mumbai", "N_1")], SCHEMA)
+    with pytest.raises(ValueError, match="older than"):
+        merge_scd2_delta(spark, table, late, KEY, TRACKED, date(2026, 12, 20))
     spark.sql(f"DROP TABLE IF EXISTS {table}")
