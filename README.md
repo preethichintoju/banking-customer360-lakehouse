@@ -7,7 +7,8 @@ locally on Parquet and on Databricks with Unity Catalog and Delta Lake.
 
 I built this to move the kind of work I did on Informatica PowerCenter at a bank
 (common customer IDs across systems, PII masking for test environments) onto a
-modern lakehouse stack. All data is synthetic.
+modern lakehouse stack. All data is synthetic. I used AI tools (Claude) for design
+discussion, code drafts, reviews and tests.
 
 ![CI](https://github.com/<your-github-username>/banking-customer360-lakehouse/actions/workflows/ci.yml/badge.svg)
 
@@ -41,9 +42,9 @@ flowchart LR
 
 | Layer | Tables | What happens |
 |---|---|---|
-| Bronze | one per source file | Files are loaded as-is (all strings) with source system, file path, batch id and load time. |
-| Silver | `customers_clean`, `customer_xref`, `customers_masked`, `accounts`, `transactions` | Names, phone numbers, emails and dates are cleaned per source; the same person is matched across systems and given a stable `C360-xxxxxxxx` id; a golden record keeps the latest value of each attribute; PII is masked. |
-| Gold | `dim_customer`, `customer_360`, `city_summary`, `dq_results` | Customer dimension with address/contact history, one row per customer with accounts, balances and 90-day activity, and a city summary. |
+| Bronze | one per source file | The latest batch of files is loaded as-is (all strings) with source system, file path, batch id and load time. |
+| Silver | `customers_clean`, `customer_xref`, `customers_masked`, `accounts`, `transactions` | Names, phone numbers, emails and dates are cleaned per source; the same person is matched across systems and given a stable `C360-xxxxxxxx` id; a golden record keeps the latest value of each attribute; PII is masked. Transactions build up over time; customers and accounts are full snapshots. |
+| Gold | `dim_customer`, `customer_360`, `city_summary`, `dq_results` | Customer dimension with address/contact history, one row per customer with deposits, loans, card dues and 90-day activity, and a city summary. |
 
 ### Matching customers across systems
 
@@ -56,9 +57,16 @@ Each system stores the same person differently:
 | Loans | `PRIYA  SHARMA` | `1994/08/15` | `098765-43210` |
 
 After cleaning, records with the same name and date of birth get the same
-common id. Records missing either value are never merged. Ids are stable between
-runs: existing customers keep theirs and new customers are numbered after the
-current highest id.
+common id. Records missing either value are never merged.
+
+Ids are permanent:
+
+- A customer keeps the same id if their name or date of birth is corrected, and an
+  id is never given to someone else, even if its customer is missing from a feed.
+- If only some of a customer's records are corrected, those are split off, because
+  mixing up two bank customers is worse than having one of them twice.
+- Two ids that end up with the same name and date of birth are not merged
+  automatically. A quality check lists them as a warning for a manual look.
 
 ### PII masking
 
@@ -72,7 +80,9 @@ current highest id.
 
 Tokens are deterministic, so masked tables can still be joined and address
 changes can still be detected for SCD2, but without the salt a token can't be
-looked up from a list of known names. A data quality check confirms that no raw
+looked up from a list of known names. The key used to match customers is salted for
+the same reason. `silver.customers_clean` and the bronze tables do hold raw values, so
+in a real bank only the pipeline should have access to them. A data quality check confirms that no raw
 value appears in the masked table.
 
 ### SCD Type 2
@@ -85,23 +95,30 @@ one changes, the current row is closed the day before the new version starts:
 | C360-00000001 | Bengaluru | 2026-12-01 | 2026-12-15 | false |
 | C360-00000001 | Mumbai | 2026-12-16 | | true |
 
+If a customer changes twice on the same day, that day's version is corrected in place.
+A change dated before the current version is rejected, so history can't be damaged by
+loading files in the wrong order.
+
 There are two implementations of the same rules in [`scd2.py`](src/customer360/scd2.py):
 `apply_scd2()` uses plain DataFrames (local runs and unit tests) and
 `merge_scd2_delta()` uses a single Delta `MERGE` on Databricks, so only changed
-rows are touched. A test runs both on the same three loads and checks they agree.
+rows are touched. Tests run both on the same loads and check they agree.
 
 ### Data quality
 
 Every run records its checks in `gold.dq_results` and fails if any error-level
 check fails, listing all failures at once:
 
-- row counts, not-null and uniqueness on keys
+- source-to-target row counts from bronze to silver
+- at most 5% unreadable values (dates, amounts) per source; customers are checked before
+  any id is assigned, so a broken feed can't create permanent ids
+- not-null and uniqueness on keys
 - masked mobile format, and no raw PII values in the masked table
 - referential integrity (transactions → accounts, accounts → customers)
 - exactly one current row per customer and valid effective dates in the dimension
 
-Accounts that can't be linked to a customer are logged as a warning instead of
-stopping the run.
+Accounts that can't be linked to a customer and possible duplicate customers are logged
+as warnings instead of stopping the run.
 
 ## Results on the sample data
 
@@ -113,7 +130,8 @@ stopping the run.
 | Records in the crosswalk after de-duplication | 895 |
 | Customers after matching | 500 (177 in one system, 251 in two, 72 in three) |
 | `dim_customer` after batch 2 | 551 (51 customers moved) |
-| Data quality checks | 14 passed |
+| Transactions kept from both batches | 5,451 |
+| Data quality checks | 20 passed |
 
 A local run of all four stages on this data takes about 10 seconds.
 
@@ -172,11 +190,12 @@ tests/
   test_gold.py          account roll-up, loans vs deposits, 90-day window, zero-fill
   test_quality.py       each check passes and fails when it should
   test_pipeline.py      two batches end to end, stable ids, broken feed stops the run
+  test_pipeline_delta.py  the same two batches on Delta tables give the same result
 ```
 
-The Delta MERGE test needs the `delta-spark` jars from Maven Central, so it is
+The Delta tests need the `delta-spark` jars from Maven Central, so they are
 skipped unless `CUSTOMER360_DELTA=1` is set (`pip install -e ".[dev,delta]"`).
-GitHub Actions runs it on every push.
+GitHub Actions runs them on every push.
 
 ## Project layout
 
@@ -208,6 +227,8 @@ resources/          Databricks job definition
   birth are kept separate rather than risk merging two different people.
 - **Customers missing from a snapshot are not deleted** from the dimension. A
   partial feed shouldn't close a customer's history.
+- **Card balances are not deposits.** Loans arrive as negative balances but the cards
+  system sends the amount owed as a positive number, so gold goes by account type.
 - **Notebooks hold no logic.** Everything is in the package so it can be unit
   tested without a cluster.
 
