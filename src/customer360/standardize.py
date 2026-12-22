@@ -12,6 +12,8 @@ when ANSI mode is on (the default on Databricks serverless).
 
 from __future__ import annotations
 
+import re
+
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
@@ -54,11 +56,15 @@ def clean_text(col: Column | str) -> Column:
 
 
 def parse_date(col_name: str, fmt: str) -> Column:
-    return F.expr(f"to_date(try_to_timestamp(`{col_name}`, '{fmt}'))")
+    return F.to_date(parse_timestamp(col_name, fmt))
 
 
 def parse_timestamp(col_name: str, fmt: str = "yyyy-MM-dd HH:mm:ss") -> Column:
-    return F.expr(f"try_to_timestamp(`{col_name}`, '{fmt}')")
+    """Null unless the value has exactly the expected format. The shape is checked first
+    because Spark can raise an error, even in try_to_timestamp, for values such as 1990-1-5
+    that its old parser accepted."""
+    shape = "^" + re.sub("[A-Za-z]", "[0-9]", fmt) + "$"
+    return F.when(F.col(col_name).rlike(shape), F.expr(f"try_to_timestamp(`{col_name}`, '{fmt}')"))
 
 
 def _latest_per_customer(df: DataFrame) -> DataFrame:
@@ -121,6 +127,26 @@ def standardize_customers(bronze: dict[str, DataFrame]) -> DataFrame:
         .unionByName(standardize_loans(bronze["loans_customers"]))
     )
     return _latest_per_customer(unified).select(*CUSTOMER_COLUMNS)
+
+
+def contact_readability(bronze: dict[str, DataFrame]) -> DataFrame:
+    """One row per source record: mobile and email are null where a value was sent but
+    could not be read. Values that were never sent count as fine."""
+    def ok(raw: str, cleaned: Column) -> Column:
+        missing = F.coalesce(F.trim(raw), F.lit("")) == ""
+        return F.when(missing | cleaned.isNotNull(), True)
+
+    columns = [("core_banking_customers", "mobile", "email"), ("cards_customers", "phone", "email_id"),
+               ("loans_customers", "contact_no", "email")]
+    parts = [
+        bronze[table].select(
+            F.col("_source_system").alias("source_system"),
+            ok(mobile, clean_mobile(mobile)).alias("mobile"),
+            ok(email, clean_email(email)).alias("email"),
+        )
+        for table, mobile, email in columns
+    ]
+    return parts[0].unionByName(parts[1]).unionByName(parts[2])
 
 
 def standardize_accounts(df: DataFrame) -> DataFrame:

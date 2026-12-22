@@ -9,6 +9,8 @@ from customer360.standardize import (
     clean_email,
     clean_mobile,
     clean_name,
+    parse_date,
+    parse_timestamp,
     standardize_accounts,
     standardize_cards,
     standardize_customers,
@@ -183,3 +185,14 @@ def test_upsert_transactions_keeps_history_and_replaces_resent_rows(spark):
     batch = spark.createDataFrame([("T2", 25), ("T3", 30)], schema)
     rows = {r["txn_id"]: r["amount"] for r in upsert_transactions(history, batch).collect()}
     assert rows == {"T1": 10, "T2": 25, "T3": 30}
+
+
+@pytest.mark.parametrize("raw", ["1990-1-5", "1990-01-05 00:00:00", "1990-02-30", "05-01-1990", ""])
+def test_dates_in_another_format_become_null(spark, raw):
+    df = spark.createDataFrame([(raw,)], "d string")
+    assert df.select(parse_date("d", "yyyy-MM-dd").alias("x")).first()["x"] is None
+
+
+def test_timestamp_with_milliseconds_becomes_null(spark):
+    df = spark.createDataFrame([("2026-01-01 10:00:00.123",)], "t string")
+    assert df.select(parse_timestamp("t").alias("x")).first()["x"] is None
