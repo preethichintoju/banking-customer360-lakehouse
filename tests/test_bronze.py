@@ -74,3 +74,25 @@ def test_ingest_time_is_correct_when_the_machine_is_not_on_utc(spark, raw_dir, m
         stored = df.select(F.unix_timestamp("_ingested_at")).first()[0]
     time.tzset()
     assert abs(stored - time.time()) < 300
+
+
+def _write_core_file(folder, header, row):
+    folder.mkdir(exist_ok=True)
+    write_dataset(generate_dataset(5, seed=9), folder)
+    (folder / "core_banking_customers.csv").write_text(f"{header}\n{row}\n")
+
+
+def test_file_with_columns_in_a_different_order_is_rejected(spark, tmp_path):
+    _write_core_file(tmp_path / "raw", "cust_no,full_name,dob,mobile,email,city,address,updated_at",
+                     "CB1,Asha Rao,1990-01-01,9000000001,a@x.com,Pune,1 MG Road,2026-01-01 00:00:00")
+    with pytest.raises(Exception, match="CSV header does not conform to the schema"):
+        ingest_all(spark, tmp_path / "raw", batch_id="b1")["core_banking_customers"].collect()
+
+
+def test_quotes_inside_a_value_do_not_shift_the_columns(spark, tmp_path):
+    _write_core_file(tmp_path / "raw", "cust_no,full_name,dob,mobile,email,address,city,updated_at",
+                     'CB1,Asha Rao,1990-01-01,9000000001,a@x.com,"12, ""Rose Villa"", MG Road",Pune,'
+                     "2026-01-01 00:00:00")
+    row = ingest_all(spark, tmp_path / "raw", batch_id="b1")["core_banking_customers"].first()
+    assert row["address"] == '12, "Rose Villa", MG Road'
+    assert row["city"] == "Pune"

@@ -14,9 +14,15 @@ AUDIT_COLUMNS = ["_source_system", "_source_file", "_batch_id", "_ingested_at"]
 
 
 def read_source(spark: SparkSession, path: str, table: str) -> DataFrame:
-    """Read one source CSV with its raw (all-string) schema."""
+    """Read one source CSV with its raw (all-string) schema.
+
+    A file whose header doesn't match is rejected. By default Spark ignores the header and
+    fills columns by position, so a reordered file would put addresses in the city column.
+    """
     return (
         spark.read.option("header", True)
+        .option("enforceSchema", False)
+        .option("escape", '"')  # quotes inside a value are doubled ("")
         .option("mode", "PERMISSIVE")
         .schema(raw_schema(table))
         .csv(path)
