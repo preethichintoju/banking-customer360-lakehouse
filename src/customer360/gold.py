@@ -38,7 +38,7 @@ def _account_summary(linked_accounts: DataFrame) -> DataFrame:
     balance = F.col("balance")
     is_card = F.col("account_type") == "CREDIT_CARD"
     zero = F.lit(0).cast("decimal(18,2)")
-    return linked_accounts.groupBy("common_customer_id").agg(
+    return linked_accounts.filter("is_open").groupBy("common_customer_id").agg(
         F.count("account_id").alias("num_accounts"),
         F.array_sort(F.collect_set("account_type")).alias("account_types"),
         F.coalesce(F.sum(F.when(~is_card & (balance >= 0), balance)), zero).alias("total_deposits"),

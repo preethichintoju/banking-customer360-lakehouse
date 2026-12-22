@@ -171,6 +171,6 @@ def standardize_transactions(df: DataFrame) -> DataFrame:
     ).dropDuplicates(["txn_id"])
 
 
-def upsert_transactions(history: DataFrame, batch: DataFrame) -> DataFrame:
-    """Add a batch to the history. A transaction that is sent again replaces the old row."""
-    return history.join(batch, "txn_id", "left_anti").unionByName(batch)
+def upsert(history: DataFrame, batch: DataFrame, key: str) -> DataFrame:
+    """Add a batch to the history. A row that is sent again replaces the old one."""
+    return history.join(batch, key, "left_anti").unionByName(batch)

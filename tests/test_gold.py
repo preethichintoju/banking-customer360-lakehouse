@@ -41,14 +41,14 @@ def xref(spark):
 def accounts(spark):
     return spark.createDataFrame(
         [
-            ("A1", "CORE", "CB1", "SAVINGS", D("150000.00"), date(2020, 1, 1)),
-            ("A2", "CARDS", "CC1", "CREDIT_CARD", D("60000.00"), date(2021, 1, 1)),
-            ("A3", "CORE", "CB2", "SAVINGS", D("10000.00"), date(2022, 1, 1)),
-            ("A4", "LOANS", "LN-3", "HOME_LOAN", D("-250000.00"), date(2023, 1, 1)),
-            ("A5", "CORE", "CB_UNKNOWN", "SAVINGS", D("5.00"), date(2023, 1, 1)),
+            ("A1", "CORE", "CB1", "SAVINGS", D("150000.00"), date(2020, 1, 1), True),
+            ("A2", "CARDS", "CC1", "CREDIT_CARD", D("60000.00"), date(2021, 1, 1), True),
+            ("A3", "CORE", "CB2", "SAVINGS", D("10000.00"), date(2022, 1, 1), True),
+            ("A4", "LOANS", "LN-3", "HOME_LOAN", D("-250000.00"), date(2023, 1, 1), True),
+            ("A5", "CORE", "CB_UNKNOWN", "SAVINGS", D("5.00"), date(2023, 1, 1), True),
         ],
         "account_id string, source_system string, source_customer_id string, account_type string,"
-        " balance decimal(18,2), opened_date date",
+        " balance decimal(18,2), opened_date date, is_open boolean",
     )
 
 

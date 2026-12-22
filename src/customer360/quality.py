@@ -36,11 +36,16 @@ def row_count_equal(table: str, actual: DataFrame, expected: DataFrame, severity
     return CheckResult("row_count_equal", table, a == e, str(a), str(e), severity)
 
 
+def not_empty(df: DataFrame, table: str, severity: str = ERROR) -> CheckResult:
+    rows = df.count()
+    return CheckResult("not_empty", table, rows > 0, f"{rows} rows", "at least 1", severity)
+
+
 def not_null(df: DataFrame, table: str, cols: list[str], severity: str = ERROR) -> CheckResult:
     cond = F.lit(False)
     for c in cols:
-        cond = cond | F.col(c).isNull()
-    bad = df.filter(cond).count()
+        cond = cond | F.col(c).isNull() | (F.trim(F.col(c).cast("string")) == "")
+    bad = df.filter(cond).count()  # blank strings count as missing
     name = f"not_null({', '.join(cols)})"
     return CheckResult(name, table, bad == 0, f"{bad} rows with nulls", "0", severity)
 

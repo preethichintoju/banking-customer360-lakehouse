@@ -143,3 +143,8 @@ def test_max_null_rate_reports_the_worst_group(spark):
     assert max_null_rate(df, "t", ["v"], 0.25).passed  # 1 in 5 overall
     result = max_null_rate(df, "t", ["v"], 0.25, by="system")
     assert not result.passed and result.observed == "50.0% null (v, LOANS)"
+
+
+def test_not_null_also_rejects_blank_strings(spark):
+    df = spark.createDataFrame([("A",), (" ",)], "id string")
+    assert not not_null(df, "t", ["id"]).passed

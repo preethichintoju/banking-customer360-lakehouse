@@ -116,6 +116,11 @@ def test_old_transactions_of_a_closed_account_do_not_fail_the_run(spark, tmp_pat
     run_pipeline(spark, store, str(tmp_path / "raw1"), DAY1, SALT)
     run_pipeline(spark, store, str(tmp_path / "raw2"), DAY2, SALT)
 
+    # Payments made before the account was closed still count, its balance does not.
+    c360 = store.read("gold", "customer_360").agg({"txn_count_90d": "sum", "num_accounts": "sum"}).first()
+    assert c360["sum(txn_count_90d)"] == len(day1["transactions"]) + len(day2["transactions"])
+    assert c360["sum(num_accounts)"] == len(day2["accounts"])
+
 
 def _run_with(spark, tmp_path, data):
     write_dataset(data, tmp_path / "raw")
@@ -139,6 +144,44 @@ def test_unreadable_amounts_stop_the_run(spark, tmp_path):
         row["amount"] = "1.000,50"
     with pytest.raises(DataQualityError, match="amount"):
         _run_with(spark, tmp_path, data)
+
+
+@pytest.mark.parametrize("table, column", [("core_banking_customers", "cust_no"),
+                                           ("accounts", "account_id"), ("transactions", "txn_id")])
+def test_corrected_file_loads_after_a_run_with_a_blank_key(spark, tmp_path, table, column):
+    data = generate_dataset(30, seed=5)
+    key = data[table][0][column]
+    data[table][0][column] = ""
+    with pytest.raises(DataQualityError, match="not_null"):
+        _run_with(spark, tmp_path, data)
+    data[table][0][column] = key
+    store = _run_with(spark, tmp_path, data)
+    assert store.read("silver", "transactions").count() == len(data["transactions"])
+
+
+@pytest.mark.parametrize("table", ["cards_customers", "accounts"])
+def test_empty_snapshot_file_stops_the_run(spark, tmp_path, table):
+    data = generate_dataset(30, seed=5)
+    data[table] = []
+    with pytest.raises(DataQualityError, match="not_empty"):
+        _run_with(spark, tmp_path, data)
+
+
+@pytest.mark.parametrize("table, column", [("loans_customers", "contact_no"), ("accounts", "opened_date")])
+def test_unreadable_column_stops_the_run(spark, tmp_path, table, column):
+    data = generate_dataset(30, seed=5)
+    for row in data[table]:
+        row[column] = "?"
+    with pytest.raises(DataQualityError, match="null"):
+        _run_with(spark, tmp_path, data)
+
+
+def test_a_few_bad_values_do_not_stop_the_run(spark, tmp_path):
+    data = generate_dataset(60, seed=5)
+    data["accounts"][0]["balance"] = "N/A"
+    for row in data["core_banking_customers"][:30]:
+        row["email"] = ""  # missing is allowed, unreadable is not
+    _run_with(spark, tmp_path, data)
 
 
 def test_a_single_bad_birth_date_does_not_stop_the_run(spark, tmp_path):

@@ -16,7 +16,7 @@ from customer360.standardize import (
     standardize_customers,
     standardize_loans,
     standardize_transactions,
-    upsert_transactions,
+    upsert,
 )
 
 
@@ -179,11 +179,11 @@ def test_transactions_are_deduplicated_on_txn_id(spark):
     assert out.filter(F.col("txn_id") == "T1").first()["txn_type"] == "DEBIT"
 
 
-def test_upsert_transactions_keeps_history_and_replaces_resent_rows(spark):
+def test_upsert_keeps_history_and_replaces_resent_rows(spark):
     schema = "txn_id string, amount int"
     history = spark.createDataFrame([("T1", 10), ("T2", 20)], schema)
     batch = spark.createDataFrame([("T2", 25), ("T3", 30)], schema)
-    rows = {r["txn_id"]: r["amount"] for r in upsert_transactions(history, batch).collect()}
+    rows = {r["txn_id"]: r["amount"] for r in upsert(history, batch, "txn_id").collect()}
     assert rows == {"T1": 10, "T2": 25, "T3": 30}
 
 

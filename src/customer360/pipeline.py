@@ -22,10 +22,11 @@ from customer360.identity import assign_common_ids, build_golden_record
 from customer360.masking import MASKED_MOBILE_PATTERN, mask_customers
 from customer360.scd2 import apply_scd2, merge_scd2_delta
 from customer360.standardize import (
+    contact_readability,
     standardize_accounts,
     standardize_customers,
     standardize_transactions,
-    upsert_transactions,
+    upsert,
 )
 from customer360.storage import CatalogStore, LocalParquetStore, TableStore
 
@@ -43,11 +44,35 @@ def run_bronze(spark: SparkSession, store: TableStore, raw_dir: str, batch_id: s
         log.info("bronze.%s written", table)
 
 
-def _customer_input_check(clean: DataFrame) -> quality.CheckResult:
-    return quality.max_null_rate(
-        clean, "silver.customers_clean", ["full_name", "dob", "updated_at"], MAX_UNREADABLE,
-        by="source_system",
-    )
+CUSTOMER_TABLES = ["core_banking_customers", "cards_customers", "loans_customers"]
+
+
+def input_checks(store: TableStore) -> list[quality.CheckResult]:
+    """Is this batch readable? Ids, address history and transactions are kept for good, so
+    silver runs these before it adds anything to those tables."""
+    bronze = {t: store.read("bronze", t) for t in [*CUSTOMER_TABLES, "accounts"]}
+    clean = store.read("silver", "customers_clean")
+    accounts = standardize_accounts(bronze["accounts"])
+    txns = standardize_transactions(store.read("bronze", "transactions"))
+    contacts = contact_readability(bronze)
+    source = "source_system"
+    return [
+        # Customers and accounts are full snapshots, so an empty file is always wrong.
+        *[quality.not_empty(df, f"bronze.{table}") for table, df in bronze.items()],
+        quality.not_null(clean, "silver.customers_clean", ["source_customer_id"]),
+        quality.not_null(accounts, "silver.accounts", ["account_id"]),
+        quality.not_null(txns, "silver.transactions", ["txn_id", "account_id"]),
+        quality.max_null_rate(
+            clean, "silver.customers_clean", ["full_name", "dob", "updated_at"], MAX_UNREADABLE, by=source
+        ),
+        quality.max_null_rate(
+            contacts, "silver.customers_clean", ["mobile", "email"], MAX_UNREADABLE, by=source
+        ),
+        quality.max_null_rate(
+            accounts, "silver.accounts", ["balance", "opened_date"], MAX_UNREADABLE, by=source
+        ),
+        quality.max_null_rate(txns, "silver.transactions", ["txn_ts", "amount"], MAX_UNREADABLE),
+    ]
 
 
 def _source_customer_ids(store: TableStore) -> DataFrame:
@@ -61,14 +86,11 @@ def _source_customer_ids(store: TableStore) -> DataFrame:
 
 
 def run_silver(spark: SparkSession, store: TableStore, salt: str) -> None:
-    bronze = {t: store.read("bronze", t) for t in
-              ["core_banking_customers", "cards_customers", "loans_customers"]}
+    bronze = {t: store.read("bronze", t) for t in CUSTOMER_TABLES}
     # Restricted table: cleaned but unmasked. Only the pipeline should read it.
     store.write(standardize_customers(bronze), "silver", "customers_clean")
     customers = store.read("silver", "customers_clean")
-    # Checked here as well as in the quality stage: ids are permanent, so they must not
-    # be assigned from a feed that could not be read properly.
-    quality.assert_passed([_customer_input_check(customers)])
+    quality.assert_passed(input_checks(store))
 
     previous_xref = store.read("silver", "customer_xref") if store.exists("silver", "customer_xref") else None
     xref = assign_common_ids(customers, salt, previous_xref)
@@ -77,12 +99,18 @@ def run_silver(spark: SparkSession, store: TableStore, salt: str) -> None:
     golden = build_golden_record(customers, store.read("silver", "customer_xref"))
     store.write(mask_customers(golden, salt), "silver", "customers_masked")
 
-    store.write(standardize_accounts(store.read("bronze", "accounts")), "silver", "accounts")
+    # Accounts missing from the snapshot are closed. They are kept so that their earlier
+    # transactions still belong to a customer.
+    accounts = standardize_accounts(store.read("bronze", "accounts")).withColumn("is_open", F.lit(True))
+    if store.exists("silver", "accounts"):
+        history = store.read("silver", "accounts").withColumn("is_open", F.lit(False))
+        accounts = upsert(history, accounts, "account_id")
+    store.write(accounts, "silver", "accounts")
 
-    # Customers and accounts arrive as full snapshots, transactions only as new rows.
+    # Transactions arrive only as new rows.
     txns = standardize_transactions(store.read("bronze", "transactions"))
     if store.exists("silver", "transactions"):
-        txns = upsert_transactions(store.read("silver", "transactions"), txns)
+        txns = upsert(store.read("silver", "transactions"), txns, "txn_id")
     store.write(txns, "silver", "transactions")
     log.info("silver written")
 
@@ -109,23 +137,22 @@ def collect_quality_checks(store: TableStore) -> list[quality.CheckResult]:
     clean = store.read("silver", "customers_clean")
     masked = store.read("silver", "customers_masked")
     accounts = store.read("silver", "accounts")
-    # Only this batch: older transactions may belong to accounts that have since been closed.
+    open_accounts = accounts.filter("is_open")
     batch_ids = standardize_transactions(store.read("bronze", "transactions")).select("txn_id")
     txns = store.read("silver", "transactions").join(batch_ids, "txn_id", "left_semi")
     dim = store.read("gold", "dim_customer")
     c360 = store.read("gold", "customer_360")
-    linked = gold.link_accounts(accounts, xref)
+    linked = gold.link_accounts(open_accounts, xref)
     current = dim.filter("is_current")
 
     return [
+        *input_checks(store),
         # source to target
         quality.row_count_equal("silver.customers_clean", clean, _source_customer_ids(store)),
-        quality.row_count_equal("silver.accounts", accounts, store.read("bronze", "accounts")),
+        quality.row_count_equal("silver.accounts", open_accounts, store.read("bronze", "accounts")),
         quality.row_count_equal("silver.transactions", txns, batch_ids),
-        _customer_input_check(clean),
-        quality.max_null_rate(txns, "silver.transactions", ["txn_ts", "amount"], MAX_UNREADABLE),
         # keys and masking
-        quality.not_null(xref, "silver.customer_xref", ["source_customer_id", KEY]),
+        quality.not_null(xref, "silver.customer_xref", [KEY]),
         quality.unique(xref, "silver.customer_xref", ["source_system", "source_customer_id"]),
         # Two ids for one name and date of birth: may be the same person, needs a manual look.
         quality.unique(
@@ -138,10 +165,10 @@ def collect_quality_checks(store: TableStore) -> list[quality.CheckResult]:
             masked, ["name_token", "mobile_masked", "email_masked", "address_token"],
             clean, ["full_name", "mobile", "email", "address"], "silver.customers_masked",
         ),
-        quality.not_null(accounts, "silver.accounts", ["account_id", "balance"]),
         quality.unique(accounts, "silver.accounts", ["account_id"]),
         quality.referential_integrity(linked, KEY, current, KEY, "silver.accounts", severity=quality.WARN),
         quality.referential_integrity(txns, "account_id", accounts, "account_id", "silver.transactions"),
+        quality.not_null(open_accounts, "silver.accounts", ["balance"], severity=quality.WARN),
         quality.not_null(txns, "silver.transactions", ["txn_ts", "amount"], severity=quality.WARN),
         quality.one_current_row_per_key(dim, KEY, "gold.dim_customer"),
         quality.valid_effective_dates(dim, "gold.dim_customer"),
