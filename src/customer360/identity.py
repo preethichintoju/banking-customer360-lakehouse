@@ -14,6 +14,8 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
+from customer360.masking import validate_salt
+
 ID_PREFIX = "C360-"
 ID_DIGITS = 8
 SOURCE_PRIORITY = {"CORE": 1, "LOANS": 2, "CARDS": 3}  # lower wins a tie
@@ -21,9 +23,11 @@ GOLDEN_ATTRIBUTES = ["full_name", "dob", "mobile", "email", "address", "city"]
 XREF_COLUMNS = ["source_system", "source_customer_id", "match_key", "common_customer_id"]
 
 
-def add_match_key(df: DataFrame) -> DataFrame:
+def add_match_key(df: DataFrame, salt: str) -> DataFrame:
+    """Salted, because a plain hash of name + date of birth could be looked up from a list of people."""
+    salt = validate_salt(salt)
     matchable = F.col("full_name").isNotNull() & F.col("dob").isNotNull()
-    person_key = F.sha2(F.concat_ws("|", F.col("full_name"), F.col("dob").cast("string")), 256)
+    person_key = F.sha2(F.concat_ws("|", F.lit(salt), F.col("full_name"), F.col("dob").cast("string")), 256)
     source_key = F.sha2(F.concat_ws("|", F.lit("SRC"), "source_system", "source_customer_id"), 256)
     return df.withColumn("match_key", F.when(matchable, person_key).otherwise(source_key))
 
@@ -32,9 +36,11 @@ def format_id(num_col):
     return F.concat(F.lit(ID_PREFIX), F.lpad(num_col.cast("string"), ID_DIGITS, "0"))
 
 
-def assign_common_ids(customers: DataFrame, previous_xref: DataFrame | None = None) -> DataFrame:
+def assign_common_ids(
+    customers: DataFrame, salt: str, previous_xref: DataFrame | None = None
+) -> DataFrame:
     """Return the crosswalk: one row per source record with its common_customer_id."""
-    keyed = customers if "match_key" in customers.columns else add_match_key(customers)
+    keyed = customers if "match_key" in customers.columns else add_match_key(customers, salt)
     keys = keyed.select("match_key").distinct()
 
     if previous_xref is None:

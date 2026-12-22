@@ -45,7 +45,7 @@ def run_silver(spark: SparkSession, store: TableStore, salt: str) -> None:
               ["core_banking_customers", "cards_customers", "loans_customers"]}
     customers = standardize_customers(bronze)
     previous_xref = store.read("silver", "customer_xref") if store.exists("silver", "customer_xref") else None
-    xref = assign_common_ids(customers, previous_xref)
+    xref = assign_common_ids(customers, salt, previous_xref)
 
     # Restricted table: cleaned but unmasked. Only the pipeline should read it.
     store.write(customers, "silver", "customers_clean")

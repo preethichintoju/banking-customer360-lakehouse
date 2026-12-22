@@ -1,3 +1,4 @@
+import hashlib
 from datetime import date, datetime
 
 from customer360.identity import add_match_key, assign_common_ids, build_golden_record
@@ -7,6 +8,7 @@ SCHEMA = (
     " email string, address string, city string, updated_at timestamp"
 )
 D = date(1990, 1, 1)
+SALT = "test-salt-1234"
 
 
 def _customers(spark, rows):
@@ -23,7 +25,7 @@ def test_same_name_and_dob_across_systems_get_one_id(spark):
         ("CARDS", "CC1", "ASHA RAO", D, None, None, None, None, None),
         ("LOANS", "LN-1", "ASHA RAO", D, None, None, None, None, None),
     ])
-    ids = _ids(assign_common_ids(df))
+    ids = _ids(assign_common_ids(df, SALT))
     assert len(set(ids.values())) == 1
 
 
@@ -32,7 +34,7 @@ def test_different_dob_means_different_customers(spark):
         ("CORE", "CB1", "ASHA RAO", D, None, None, None, None, None),
         ("CORE", "CB2", "ASHA RAO", date(1992, 5, 5), None, None, None, None, None),
     ])
-    ids = _ids(assign_common_ids(df))
+    ids = _ids(assign_common_ids(df, SALT))
     assert ids[("CORE", "CB1")] != ids[("CORE", "CB2")]
 
 
@@ -41,20 +43,20 @@ def test_records_without_dob_are_never_merged(spark):
         ("CORE", "CB1", "ASHA RAO", None, None, None, None, None, None),
         ("CARDS", "CC1", "ASHA RAO", None, None, None, None, None, None),
     ])
-    keyed = add_match_key(df).collect()
+    keyed = add_match_key(df, SALT).collect()
     assert keyed[0]["match_key"] != keyed[1]["match_key"]
-    assert len(set(_ids(assign_common_ids(df)).values())) == 2
+    assert len(set(_ids(assign_common_ids(df, SALT)).values())) == 2
 
 
 def test_ids_have_expected_format_and_start_at_one(spark):
     df = _customers(spark, [("CORE", "CB1", "ASHA RAO", D, None, None, None, None, None)])
-    assert _ids(assign_common_ids(df))[("CORE", "CB1")] == "C360-00000001"
+    assert _ids(assign_common_ids(df, SALT))[("CORE", "CB1")] == "C360-00000001"
 
 
 def test_numbering_is_deterministic(spark):
     rows = [("CORE", f"CB{i}", f"NAME {i}", D, None, None, None, None, None) for i in range(20)]
-    assert _ids(assign_common_ids(_customers(spark, rows))) == _ids(
-        assign_common_ids(_customers(spark, list(reversed(rows))))
+    assert _ids(assign_common_ids(_customers(spark, rows), SALT)) == _ids(
+        assign_common_ids(_customers(spark, list(reversed(rows))), SALT)
     )
 
 
@@ -63,7 +65,7 @@ def test_existing_customers_keep_their_id_and_new_ones_continue_numbering(spark)
         ("CORE", "CB1", "ASHA RAO", D, None, None, None, None, None),
         ("CORE", "CB2", "RAVI RAO", D, None, None, None, None, None),
     ])
-    xref1 = assign_common_ids(run1)
+    xref1 = assign_common_ids(run1, SALT)
     first = _ids(xref1)
 
     run2 = _customers(spark, [
@@ -72,7 +74,7 @@ def test_existing_customers_keep_their_id_and_new_ones_continue_numbering(spark)
         ("CARDS", "CC9", "RAVI RAO", D, None, None, None, None, None),  # known person, new system
         ("CORE", "CB3", "NEHA RAO", D, None, None, None, None, None),   # brand new person
     ])
-    second = _ids(assign_common_ids(run2, previous_xref=xref1))
+    second = _ids(assign_common_ids(run2, SALT, previous_xref=xref1))
 
     assert second[("CORE", "CB1")] == first[("CORE", "CB1")]
     assert second[("CARDS", "CC9")] == first[("CORE", "CB2")]
@@ -86,7 +88,7 @@ def test_golden_record_takes_latest_non_null_value_per_attribute(spark):
         ("CARDS", "CC1", "ASHA RAO", D, "9000000009", "new@x.com", None, "Mumbai",
          datetime(2026, 6, 1)),
     ])
-    golden = build_golden_record(df, assign_common_ids(df)).first()
+    golden = build_golden_record(df, assign_common_ids(df, SALT)).first()
     assert golden["email"] == "new@x.com"        # newest wins
     assert golden["city"] == "Mumbai"
     assert golden["address"] == "1, MG ROAD"     # cards has no address, so core's is kept
@@ -101,11 +103,18 @@ def test_golden_record_tie_goes_to_core_banking(spark):
         ("CARDS", "CC1", "ASHA RAO", D, None, "cards@x.com", None, None, ts),
         ("CORE", "CB1", "ASHA RAO", D, None, "core@x.com", None, None, ts),
     ])
-    assert build_golden_record(df, assign_common_ids(df)).first()["email"] == "core@x.com"
+    assert build_golden_record(df, assign_common_ids(df, SALT)).first()["email"] == "core@x.com"
 
 
 def test_golden_record_has_one_row_per_customer(spark):
     rows = [("CORE", f"CB{i}", f"NAME {i % 5}", D, None, None, None, None, datetime(2026, 1, 1))
             for i in range(15)]
     df = _customers(spark, rows)
-    assert build_golden_record(df, assign_common_ids(df)).count() == 5
+    assert build_golden_record(df, assign_common_ids(df, SALT)).count() == 5
+
+
+def test_match_key_cannot_be_rebuilt_without_the_salt(spark):
+    df = _customers(spark, [("CORE", "CB1", "ASHA RAO", D, None, None, None, None, None)])
+    key = add_match_key(df, SALT).first()["match_key"]
+    assert key != hashlib.sha256(b"ASHA RAO|1990-01-01").hexdigest()
+    assert key != add_match_key(df, "another-salt-99").first()["match_key"]
