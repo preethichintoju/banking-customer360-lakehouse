@@ -147,3 +147,14 @@ def test_correcting_a_name_keeps_the_customer_id(spark):
     ])
     ids = _ids(assign_common_ids(run2, SALT, previous_xref=xref1))
     assert ids == {("CORE", "CB1"): "C360-00000001", ("CARDS", "CC1"): "C360-00000001"}
+
+
+def test_two_people_merged_by_mistake_are_split_when_one_is_corrected(spark):
+    other_dob = date(1992, 5, 5)
+    run1 = _customers(spark, [_person("CORE", "CB1", "ASHA RAO"), _person("CORE", "CB2", "ASHA RAO")])
+    xref1 = assign_common_ids(run1, SALT)
+    run2 = _customers(spark, [
+        _person("CORE", "CB1", "ASHA RAO"), _person("CORE", "CB2", "ASHA RAO", other_dob),
+    ])
+    ids = _ids(assign_common_ids(run2, SALT, previous_xref=xref1))
+    assert ids == {("CORE", "CB1"): "C360-00000001", ("CORE", "CB2"): "C360-00000002"}

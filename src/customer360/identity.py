@@ -6,7 +6,9 @@ get an id of their own, keyed on their source id, so they are never merged by
 mistake.
 
 Ids are stable across runs. A source record that already has an id keeps it, even
-if the name or date of birth is corrected later. The crosswalk also keeps records
+if the name or date of birth is corrected later. The exception is when only some of
+a customer's records change: those no longer match the rest, so they are split off
+rather than risk mixing two people. The crosswalk also keeps records
 that are missing from the current run, so an id is never given to someone else.
 """
 
@@ -55,22 +57,32 @@ def assign_common_ids(
         F.max(F.substring("common_customer_id", len(ID_PREFIX) + 1, ID_DIGITS).cast("int"))
     ).first()[0]
 
-    seen_before = keyed.join(previous_xref.select(*SOURCE_KEY, "common_customer_id"), SOURCE_KEY)
-    not_in_this_run = previous_xref.join(keyed, SOURCE_KEY, "left_anti")
-    known = seen_before.select(*XREF_COLUMNS).unionByName(not_in_this_run.select(*XREF_COLUMNS))
-
-    known_keys = known.groupBy("match_key").agg(F.min("common_customer_id").alias("common_customer_id"))
-    unseen = keyed.join(previous_xref, SOURCE_KEY, "left_anti")
-    # Ordering by match_key keeps numbering deterministic between reruns of the same data.
-    # The window has no partition, which is fine for customer-master volumes.
-    new_keys = (
-        unseen.select("match_key").distinct()
-        .join(known_keys, "match_key", "left_anti")
-        .withColumn("_n", F.row_number().over(Window.orderBy("match_key")) + F.lit(max_num or 0))
-        .select("match_key", format_id(F.col("_n")).alias("common_customer_id"))
+    previous = previous_xref.select(
+        *SOURCE_KEY, F.col("match_key").alias("_old_key"), F.col("common_customer_id").alias("_old_id")
     )
-    added = unseen.join(known_keys.unionByName(new_keys), "match_key").select(*XREF_COLUMNS)
-    return known.unionByName(added)
+    # One join and then windows only: joining the result back to itself several times
+    # makes the query plan grow very quickly.
+    records = (
+        keyed.join(previous, SOURCE_KEY, "full_outer")
+        .withColumn("_changed", F.coalesce(F.col("match_key") != F.col("_old_key"), F.lit(False)))
+        .withColumn("match_key", F.coalesce("match_key", "_old_key"))
+    )
+
+    # Each id belongs to one match key, preferably one that has not changed.
+    same_id = Window.partitionBy("_old_id")
+    owner_key = F.min(F.struct("_changed", "match_key")).over(same_id)["match_key"]
+    same_key = Window.partitionBy("match_key")
+    resolved = (
+        records.withColumn("_owner_key", owner_key)
+        .withColumn("_kept_id", F.when(F.col("match_key") == F.col("_owner_key"), F.col("_old_id")))
+        .withColumn("_id", F.coalesce("_kept_id", F.min("_kept_id").over(same_key)))
+    )
+
+    # Number the keys that still have no id. Ordering by match_key keeps this deterministic
+    # between reruns. The window has no partition, which is fine for customer-master volumes.
+    unnumbered_first = Window.orderBy(F.col("_id").isNotNull(), "match_key")
+    new_id = format_id(F.dense_rank().over(unnumbered_first) + F.lit(max_num or 0))
+    return resolved.withColumn("common_customer_id", F.coalesce("_id", new_id)).select(*XREF_COLUMNS)
 
 
 def build_golden_record(customers: DataFrame, xref: DataFrame) -> DataFrame:
