@@ -87,8 +87,15 @@ def test_accounts_from_all_systems_roll_up_to_one_customer(c360):
     c1 = c360["C1"]
     assert c1["num_accounts"] == 2
     assert c1["account_types"] == ["CREDIT_CARD", "SAVINGS"]
-    assert c1["total_deposits"] == D("210000.00")
-    assert c1["customer_segment"] == "PREMIUM"
+
+
+def test_credit_card_balance_is_money_owed_not_a_deposit(c360):
+    c1 = c360["C1"]
+    assert c1["total_deposits"] == D("150000.00")
+    assert c1["card_outstanding"] == D("60000.00")
+    assert c1["loan_outstanding"] == D("0.00")
+    assert c1["net_position"] == D("90000.00")
+    assert c1["customer_segment"] == "STANDARD"
 
 
 def test_loans_are_reported_as_outstanding_not_deposits(c360):
@@ -124,6 +131,7 @@ def test_city_summary(dim, xref, accounts, transactions):
     c360 = build_customer_360(dim, link_accounts(accounts, xref), transactions, AS_OF)
     rows = {r["city"]: r for r in build_city_summary(c360).collect()}
     assert rows["Pune"]["customers"] == 2
-    assert rows["Pune"]["premium_customers"] == 1
-    assert rows["Pune"]["total_deposits"] == D("220000.00")
+    assert rows["Pune"]["premium_customers"] == 0
+    assert rows["Pune"]["total_deposits"] == D("160000.00")
+    assert rows["Pune"]["card_outstanding"] == D("60000.00")
     assert rows["Chennai"]["loan_outstanding"] == D("250000.00")

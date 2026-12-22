@@ -18,8 +18,8 @@ STANDARD_DEPOSITS = 50_000
 CUSTOMER_360_COLUMNS = [
     "common_customer_id", "name_token", "mobile_masked", "email_masked", "city", "birth_year",
     "source_systems", "num_accounts", "account_types", "total_deposits", "loan_outstanding",
-    "net_position", "txn_count_90d", "debit_amount_90d", "credit_amount_90d", "last_txn_ts",
-    "customer_segment", "as_of_date",
+    "card_outstanding", "net_position", "txn_count_90d", "debit_amount_90d", "credit_amount_90d",
+    "last_txn_ts", "customer_segment", "as_of_date",
 ]
 
 
@@ -33,12 +33,17 @@ def link_accounts(accounts: DataFrame, xref: DataFrame) -> DataFrame:
 
 
 def _account_summary(linked_accounts: DataFrame) -> DataFrame:
+    """Loans arrive as negative balances. The cards system sends the amount owed as a
+    positive number, so card balances must not be added to deposits."""
+    balance = F.col("balance")
+    is_card = F.col("account_type") == "CREDIT_CARD"
     zero = F.lit(0).cast("decimal(18,2)")
     return linked_accounts.groupBy("common_customer_id").agg(
         F.count("account_id").alias("num_accounts"),
         F.array_sort(F.collect_set("account_type")).alias("account_types"),
-        F.coalesce(F.sum(F.when(F.col("balance") >= 0, F.col("balance"))), zero).alias("total_deposits"),
-        F.coalesce(F.sum(F.when(F.col("balance") < 0, -F.col("balance"))), zero).alias("loan_outstanding"),
+        F.coalesce(F.sum(F.when(~is_card & (balance >= 0), balance)), zero).alias("total_deposits"),
+        F.coalesce(F.sum(F.when(~is_card & (balance < 0), -balance)), zero).alias("loan_outstanding"),
+        F.coalesce(F.sum(F.when(is_card, balance)), zero).alias("card_outstanding"),
     )
 
 
@@ -78,9 +83,10 @@ def build_customer_360(
         .withColumn("account_types", F.coalesce("account_types", F.array().cast("array<string>")))
         .withColumn("total_deposits", F.coalesce("total_deposits", zero))
         .withColumn("loan_outstanding", F.coalesce("loan_outstanding", zero))
+        .withColumn("card_outstanding", F.coalesce("card_outstanding", zero))
         .withColumn("debit_amount_90d", F.coalesce("debit_amount_90d", zero))
         .withColumn("credit_amount_90d", F.coalesce("credit_amount_90d", zero))
-        .withColumn("net_position", F.col("total_deposits") - F.col("loan_outstanding"))
+        .withColumn("net_position", F.expr("total_deposits - loan_outstanding - card_outstanding"))
         .withColumn(
             "customer_segment",
             F.when(F.col("total_deposits") >= PREMIUM_DEPOSITS, "PREMIUM")
@@ -99,6 +105,7 @@ def build_city_summary(customer_360: DataFrame) -> DataFrame:
             F.count("*").alias("customers"),
             F.sum("total_deposits").alias("total_deposits"),
             F.sum("loan_outstanding").alias("loan_outstanding"),
+            F.sum("card_outstanding").alias("card_outstanding"),
             F.sum(F.when(F.col("customer_segment") == "PREMIUM", 1).otherwise(0)).alias("premium_customers"),
             F.round(F.avg("txn_count_90d"), 2).alias("avg_txn_count_90d"),
         )
