@@ -55,9 +55,9 @@ def test_batch_two_moves_some_customers_but_keeps_ids():
     b1 = generate_dataset(200, seed=11, batch=1)["core_banking_customers"][:200]
     b2 = generate_dataset(200, seed=11, batch=2)["core_banking_customers"][:200]
     assert [r["cust_no"] for r in b1] == [r["cust_no"] for r in b2]
-    moved = [a for a, b in zip(b1, b2) if a["address"] != b["address"]]
+    moved = [a for a, b in zip(b1, b2, strict=True) if a["address"] != b["address"]]
     assert 0 < len(moved) < 60
-    for a, b in zip(b1, b2):
+    for a, b in zip(b1, b2, strict=True):
         if a["address"] != b["address"]:
             assert b["city"] != a["city"]
             assert b["updated_at"] > a["updated_at"]
