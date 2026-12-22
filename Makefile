@@ -7,7 +7,7 @@ test:
 	pytest --cov=customer360 --cov-report=term-missing
 
 lint:
-	ruff check src tests
+	ruff check src tests notebooks
 
 data:
 	python -m customer360.datagen --out data/raw --customers 500 --seed 42

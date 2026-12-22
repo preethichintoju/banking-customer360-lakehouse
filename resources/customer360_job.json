@@ -1,0 +1,41 @@
+{
+  "name": "customer360-daily",
+  "max_concurrent_runs": 1,
+  "parameters": [
+    { "name": "catalog", "default": "workspace" },
+    { "name": "raw_dir", "default": "/Volumes/workspace/bronze/raw/batch1" },
+    { "name": "run_date", "default": "{{job.start_time.iso_date}}" },
+    { "name": "secret_scope", "default": "customer360" }
+  ],
+  "tasks": [
+    {
+      "task_key": "bronze",
+      "notebook_task": { "notebook_path": "notebooks/01_bronze", "source": "GIT" }
+    },
+    {
+      "task_key": "silver",
+      "depends_on": [{ "task_key": "bronze" }],
+      "notebook_task": { "notebook_path": "notebooks/02_silver", "source": "GIT" }
+    },
+    {
+      "task_key": "gold",
+      "depends_on": [{ "task_key": "silver" }],
+      "notebook_task": { "notebook_path": "notebooks/03_gold", "source": "GIT" }
+    },
+    {
+      "task_key": "data_quality",
+      "depends_on": [{ "task_key": "gold" }],
+      "notebook_task": { "notebook_path": "notebooks/04_data_quality", "source": "GIT" }
+    }
+  ],
+  "git_source": {
+    "git_url": "https://github.com/<your-github-username>/banking-customer360-lakehouse",
+    "git_provider": "gitHub",
+    "git_branch": "main"
+  },
+  "schedule": {
+    "quartz_cron_expression": "0 30 6 * * ?",
+    "timezone_id": "Asia/Kolkata",
+    "pause_status": "PAUSED"
+  }
+}
