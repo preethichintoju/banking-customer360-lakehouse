@@ -16,7 +16,8 @@ dependencies = []
 local = ["pyspark>=3.5,<4.0"]
 dev = ["pyspark>=3.5,<4.0", "pytest>=8", "pytest-cov>=5", "ruff>=0.6"]
 # Only for running the Delta MERGE tests locally; needs access to Maven Central.
-delta = ["delta-spark>=3.2,<3.3"]
+# Pinned: overwriting a Delta table fails with newer PySpark 3.5 releases (seen with 3.5.10).
+delta = ["delta-spark>=3.2,<3.3", "pyspark==3.5.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
