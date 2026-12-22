@@ -41,8 +41,12 @@ def _check_unique_keys(df: DataFrame, key: str) -> None:
         raise ValueError(f"Incoming snapshot has duplicate {key} values (e.g. {sample})")
 
 
-def _check_not_older_than_current(changed_from: DataFrame, effective: date) -> None:
-    late = changed_from.filter(F.col("effective_from") > F.lit(effective)).count()
+def _check_not_older_than_current(joined: DataFrame, attrs: list[str], effective: date) -> None:
+    """`joined` has the current rows as c and the incoming rows as i."""
+    differs = F.lit(False)
+    for a in attrs:
+        differs = differs | ~F.col(f"c.{a}").eqNullSafe(F.col(f"i.{a}"))
+    late = joined.filter(differs & (F.col("c.effective_from") > F.lit(effective))).count()
     if late:
         raise ValueError(
             f"Effective date {effective} is older than the current version of {late} changed customer(s)"
@@ -95,7 +99,7 @@ def apply_scd2(
     only_incoming = F.col(f"c.{key}").isNull()
 
     cols = _output_columns(key, attrs)
-    _check_not_older_than_current(joined.filter(changed).select("c.effective_from"), effective)
+    _check_not_older_than_current(joined.filter(in_both), attrs, effective)
 
     # Customers not in this snapshot stay as they are (no deletes from a partial feed).
     untouched = joined.filter(only_current).select("c.*").select(*cols)
@@ -146,13 +150,10 @@ def merge_scd2_delta(
         return
 
     target = DeltaTable.forName(spark, table_name)
-    current = target.toDF().filter("is_current").select(key, "row_hash", "effective_from")
-    changed = (
-        incoming.alias("i")
-        .join(current.alias("c"), key)
-        .filter(F.col("i.row_hash") != F.col("c.row_hash"))
-    )
-    _check_not_older_than_current(changed.select("c.effective_from"), effective)
+    current = target.toDF().filter("is_current").select(key, *attrs, "row_hash", "effective_from")
+    joined = incoming.alias("i").join(current.alias("c"), key)
+    _check_not_older_than_current(joined, attrs, effective)
+    changed = joined.filter(F.col("i.row_hash") != F.col("c.row_hash"))
     new_versions = changed.filter(F.col("c.effective_from") < F.lit(effective)).select("i.*")
     no_key = F.lit(None).cast(incoming.schema[key].dataType)
     staged = new_versions.withColumn("_merge_key", no_key).unionByName(

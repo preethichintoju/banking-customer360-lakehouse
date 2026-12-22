@@ -37,6 +37,10 @@ def test_delta_merge_matches_dataframe_implementation(delta_spark):
 
     assert _rows(spark.table(table)) == _rows(expected)
 
+    older_name = spark.createDataFrame([("C1", "A_8", "Pune", "N_OLD")], SCHEMA)
+    with pytest.raises(ValueError, match="older than"):
+        merge_scd2_delta(spark, table, older_name, KEY, TRACKED, date(2026, 12, 20))
+
     late = spark.createDataFrame([("C1", "A_0", "Mumbai", "N_1")], SCHEMA)
     with pytest.raises(ValueError, match="older than"):
         merge_scd2_delta(spark, table, late, KEY, TRACKED, date(2026, 12, 20))

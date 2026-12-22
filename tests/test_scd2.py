@@ -128,3 +128,11 @@ def test_change_dated_before_the_current_version_is_rejected(spark, first_load):
     s2 = snapshot(spark, [("C1", "A_9", "Chennai", "N_1")])
     with pytest.raises(ValueError, match="older than"):
         apply_scd2(first_load, s2, KEY, TRACKED, date(2026, 11, 30))
+
+
+def test_older_snapshot_does_not_overwrite_a_newer_untracked_value(spark):
+    s1 = snapshot(spark, [("C1", "A_1", "Pune", "N_NEW")])
+    older = snapshot(spark, [("C1", "A_1", "Pune", "N_OLD")])
+    dim = apply_scd2(None, s1, KEY, TRACKED, DAY2)
+    with pytest.raises(ValueError, match="older than"):
+        apply_scd2(dim, older, KEY, TRACKED, DAY1)
