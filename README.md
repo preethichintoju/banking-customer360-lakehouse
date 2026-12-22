@@ -43,7 +43,7 @@ flowchart LR
 | Layer | Tables | What happens |
 |---|---|---|
 | Bronze | one per source file | The latest batch of files is loaded as-is (all strings) with source system, file path, batch id and load time. |
-| Silver | `customers_clean`, `customer_xref`, `customers_masked`, `accounts`, `transactions` | Names, phone numbers, emails and dates are cleaned per source; the same person is matched across systems and given a stable `C360-xxxxxxxx` id; a golden record keeps the latest value of each attribute; PII is masked. Transactions build up over time; customers and accounts are full snapshots. |
+| Silver | `customers_clean`, `customer_xref`, `customers_masked`, `accounts`, `transactions` | Names, phone numbers, emails and dates are cleaned per source; the same person is matched across systems and given a stable `C360-xxxxxxxx` id; a golden record keeps the latest value of each attribute; PII is masked. Transactions build up over time; customers and accounts are full snapshots, and accounts that disappear are kept as closed. |
 | Gold | `dim_customer`, `customer_360`, `city_summary`, `dq_results` | Customer dimension with address/contact history, one row per customer with deposits, loans, card dues and 90-day activity, and a city summary. |
 
 ### Matching customers across systems
@@ -106,13 +106,19 @@ rows are touched. Tests run both on the same loads and check they agree.
 
 ### Data quality
 
-Every run records its checks in `gold.dq_results` and fails if any error-level
-check fails, listing all failures at once:
+Checks run at two points, and each lists all its failures at once.
+
+Before a batch is added to any table that keeps history:
+
+- customer and account files are not empty, and keys are not blank
+- at most 5% unreadable values per source (names, dates, contact details, amounts)
+
+Ids, address history and transactions are permanent, so a broken feed is stopped here.
+After gold is built, these are checked again with the rest, and all results are saved in
+`gold.dq_results`:
 
 - source-to-target row counts from bronze to silver
-- at most 5% unreadable values (dates, amounts) per source; customers are checked before
-  any id is assigned, so a broken feed can't create permanent ids
-- not-null and uniqueness on keys
+- uniqueness on keys
 - masked mobile format, and no raw PII values in the masked table
 - referential integrity (transactions → accounts, accounts → customers)
 - exactly one current row per customer and valid effective dates in the dimension
@@ -131,7 +137,7 @@ as warnings instead of stopping the run.
 | Customers after matching | 500 (177 in one system, 251 in two, 72 in three) |
 | `dim_customer` after batch 2 | 551 (51 customers moved) |
 | Transactions kept from both batches | 5,451 |
-| Data quality checks | 20 passed |
+| Data quality checks | 29 passed |
 
 A local run of all four stages on this data takes about 10 seconds.
 
