@@ -79,3 +79,9 @@ def test_write_dataset_creates_csv_files_with_headers(tmp_path):
     with (tmp_path / "core_banking_customers.csv").open() as f:
         header = next(csv.reader(f))
     assert header[0] == "cust_no"
+
+
+def test_accounts_keep_their_type_and_opening_date_between_batches():
+    b1, b2 = (generate_dataset(200, seed=11, batch=b)["accounts"] for b in (1, 2))
+    fixed = ["account_id", "source_customer_id", "account_type", "opened_date"]
+    assert [[a[c] for c in fixed] for a in b1] == [[a[c] for c in fixed] for a in b2]

@@ -85,6 +85,8 @@ def generate_dataset(n_customers: int = 500, seed: int = 42, batch: int = 1) -> 
 
     # Batch-specific randomness: same customers, different change timestamps.
     brng = random.Random(seed * 10 + batch)
+    # An account keeps its type and opening date from one batch to the next.
+    account_rng = random.Random(seed * 10)
     base_ts = BATCH_1_TS if batch == 1 else BATCH_2_TS
     if batch == 2:
         people = [_moved(brng, p) if i in movers else p for i, p in enumerate(people)]
@@ -97,7 +99,7 @@ def generate_dataset(n_customers: int = 500, seed: int = 42, batch: int = 1) -> 
         acc_seq += 1
         acc_id = f"ACC{acc_seq:07d}"
         balance = round(brng.uniform(-500000, 0) if "LOAN" in acc_type else brng.uniform(0, 250000), 2)
-        opened = date(2015, 1, 1) + timedelta(days=brng.randint(0, 365 * 11))
+        opened = date(2015, 1, 1) + timedelta(days=account_rng.randint(0, 365 * 11))
         accounts.append({
             "account_id": acc_id, "source_system": system, "source_customer_id": cust_id,
             "account_type": acc_type, "balance": f"{balance:.2f}", "opened_date": opened.isoformat(),
@@ -122,7 +124,7 @@ def generate_dataset(n_customers: int = 500, seed: int = 42, batch: int = 1) -> 
             "mobile": p.mobile, "email": p.email, "address": p.address, "city": p.city,
             "updated_at": ts,
         })
-        add_account("CORE", cust_no, brng.choice(["SAVINGS", "SAVINGS", "CURRENT", "FIXED_DEPOSIT"]))
+        add_account("CORE", cust_no, account_rng.choice(["SAVINGS", "SAVINGS", "CURRENT", "FIXED_DEPOSIT"]))
 
         if in_cards[i]:
             cid = f"CC{10000 + i}"
@@ -145,7 +147,7 @@ def generate_dataset(n_customers: int = 500, seed: int = 42, batch: int = 1) -> 
                 "contact_no": f"0{p.mobile[:5]}-{p.mobile[5:]}",
                 "email": p.email, "address": p.address.upper(), "city": p.city, "updated_at": ts,
             })
-            add_account("LOANS", lid, brng.choice(["HOME_LOAN", "PERSONAL_LOAN", "VEHICLE_LOAN"]))
+            add_account("LOANS", lid, account_rng.choice(["HOME_LOAN", "PERSONAL_LOAN", "VEHICLE_LOAN"]))
 
     # A few stale duplicates in core banking, as happens after manual corrections.
     for i in sorted(rng.sample(range(n_customers), k=max(1, n_customers // 50))):
