@@ -10,7 +10,7 @@ I built this to move the kind of work I did on Informatica PowerCenter at a bank
 modern lakehouse stack. All data is synthetic. I used AI tools (Claude) for design
 discussion, code drafts, reviews and tests.
 
-![CI](https://github.com/<your-github-username>/banking-customer360-lakehouse/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/preethichintoju/banking-customer360-lakehouse/actions/workflows/ci.yml/badge.svg)
 
 ## What it does
 
@@ -175,8 +175,8 @@ Works on Databricks Free Edition (serverless).
 3. Run `notebooks/00_generate_sample_data` once. It writes two batches to
    `/Volumes/workspace/bronze/raw/`.
 4. Run notebooks `01_bronze` → `04_data_quality`, or create a job from
-   [`resources/customer360_job.json`](resources/customer360_job.json) (update the
-   `git_url` first). Set `raw_dir` to `.../batch2` and a later `run_date` for the
+   [`resources/customer360_job.json`](resources/customer360_job.json) (if you
+   forked this repo, update `git_url`). Set `raw_dir` to `.../batch2` and a later `run_date` for the
    second load to see SCD2 history.
 
 Tables are created as `workspace.bronze.*`, `workspace.silver.*` and
